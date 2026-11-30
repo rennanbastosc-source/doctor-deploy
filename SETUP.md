@@ -10,7 +10,7 @@ A skill é agnóstica: ela não sabe rodar lint, build ou instalação da sua st
 
 1. Abra a config de CI do repo (`.github/workflows/*.yml`, `.gitlab-ci.yml`, `.circleci/`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `Jenkinsfile`...). Liste cada job que bloqueia o merge e cada comando que ele roda: instalação, lint/format, tipos, build, testes, cobertura, checagens de schema/migration, audit.
 2. Cada comando que roda sem segredo e sem serviço externo entra no `quality` **com as mesmas flags**. Se o CI roda `eslint --max-warnings 0`, o `quality` também roda.
-   **Espelho local do CI:** se o projeto já mantém um (script `ci`/`ci:local` no `package.json`, alvo `make ci`, `scripts/ci-local.*`), ele costuma ter gates que o `quality` não tem (sintaxe de shell, infra, merge com a base, imagem). O `quality` é ele: chame-o do script `quality` ou declare `quality = "<comando>"` no `.doctor-deploy.toml`. O `preflight` e o `discover` avisam quando o espelho fica fora do `quality`; com `quality` declarado no toml, a escolha é do dono e o aviso some.
+   **Espelho local do CI:** se o projeto já mantém um (script `ci`/`ci:local` no `package.json`, alvo `make ci`, `scripts/ci-local.*`), ele costuma ter gates que o `quality` não tem (sintaxe de shell, infra, merge com a base, imagem). O `quality` é ele: chame-o do script `quality` ou declare `quality = "<comando>"` no `.doctor-deploy.toml`. O `preflight` e o `discover` avisam quando o espelho fica fora do `quality`, inclusive com `quality` declarado no toml; uma variante que roda o mesmo arquivo (`ci:local:fast`) conta como chamada.
 3. **Instalação travada:** o comando de instalação do CI é o portão do lock (manifest mudou sem o lock acompanhar). A skill não cobra isso; o `quality` reproduz: `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` (Yarn 1) ou `--immutable` (Yarn 2+), `bun install --frozen-lockfile`, `go mod tidy -diff` (Go 1.23+), `bundle install` com `BUNDLE_FROZEN=true`, `uv lock --check`, `poetry check --lock`, `cargo build --locked`.
 4. **Audit:** a camada `audit` da skill roda quando um lock da raiz muda (`npm`/`pnpm`/`yarn`/`bun audit`, `govulncheck`, `bundle-audit`, `cargo audit`). Se o CI usa outra ferramenta (`pip-audit`, `osv-scanner`, Snyk sem token...), ela entra no `quality`, sabendo que precisa de rede.
 5. O que não dá para reproduzir (segredo, serviço externo, deploy, E2E contra ambiente) fica fora e vai na lista do fechamento (seção 7).
@@ -37,6 +37,23 @@ Um entrypoint na raiz, na ordem que o `gate.sh` procura: `scripts.quality` no `p
 | | Python |
 |---|---|
 | `scripts/quality.sh` | `ruff check . && ruff format --check . && mypy . && pytest --cov --cov-branch --cov-report=xml` (gera `coverage.xml`) |
+
+**Sem entrypoint:** `gate.sh scaffold-quality` grava um `scripts/quality.sh` fino. As linhas ativas são a instalação travada e a sugestão por stack do `discover`; os comandos achados no CI vêm comentados, para você descomentar o que roda sem segredo, na ordem do job. Ele não sobrescreve arquivo nem gera quando o projeto já tem quality (`--force` para os dois). Revise, rode e commite: o script é do projeto, não da skill.
+
+**Gate pulado registrado.** Quando o `quality` pula um passo porque falta a ferramenta na máquina (Docker, bash, python), ele não sai verde calado: anota uma linha `nome: motivo` no arquivo de `$DOCTOR_DEPLOY_SKIP_FILE`, que o portão define a cada execução. O recibo registra `quality:<nome>` em `skipped`, e o `prepare` e o `ci` imprimem. Em sh: `[ -n "${DOCTOR_DEPLOY_SKIP_FILE:-}" ] && echo "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"`; em Node: `if (process.env.DOCTOR_DEPLOY_SKIP_FILE) appendFileSync(process.env.DOCTOR_DEPLOY_SKIP_FILE, 'docker: sem Docker\n')`. Fora do portão a variável não existe, e o script segue igual.
+
+**CI e quality andam juntos: revisão por job.** Cada job do CI (GitHub Actions, CircleCI, GitLab) é declarado em `[ci.jobs]` do toml de um de dois jeitos:
+
+- **coberto:** o hash do bloco do job no momento em que você conferiu que o `quality` reproduz cada passo dele;
+- **excluído:** `"excluído: <motivo>"`, para job que precisa de segredo, serviço externo ou deploy (o motivo fica na revisão da PR).
+
+Não escreva à mão: `gate.sh ci-ack` lista o estado de cada job, `gate.sh ci-ack <job>` grava a revisão e `gate.sh ci-ack --exclude <job> "<motivo>"` grava a exclusão. No setup, depois de montar o `quality`, revise job a job; `gate.sh ci-ack --all` só depois de conferir todos.
+
+O hash cobre o bloco inteiro do job, sem comentários e sem linhas em branco, mais as composite actions e os workflows locais que ele chama (`uses: ./...`) e os templates `extends` do GitLab. Qualquer mudança nele (`run`, `uses`, flag, matriz, versão) fica **vermelha** no portão até a revisão ser regravada; job novo sem declaração também. O vermelho lista as linhas novas do job, aponta ferramentas e actions que o `quality` não parece rodar e diz onde editar o `quality`. Não há casamento de texto no vermelho: o hash é exato. A comparação de ferramentas é só dica e pode errar.
+
+Fora do vermelho: job legado sem declaração e intocado pelo diff é aviso; divergência que já existia antes do diff é aviso (pré-existente); declaração de job que sumiu do CI é aviso. Jenkinsfile, Azure Pipelines e Bitbucket não têm extração de jobs: mudança neles deixa a camada em skip.
+
+Na direção inversa, passo removido do `quality` (do comando no toml, do script `quality` ou dos scripts que eles rodam) gera aviso com o passo: confira se algum job ainda o cobra. Não reprova, porque o portão não sabe se o passo era redundante.
 
 **Sem segredos e sem banco externo.** O `quality` roda igual na máquina e num CI que só faça `install && quality`. Variável de ambiente que o build exige ganha um valor dummy no próprio config, não um segredo.
 
@@ -134,7 +151,7 @@ project = "meu-projeto"
 [gate]
 base_branch = "develop"
 protected_branches = ["main", "develop"]
-quality = "just quality"
+quality = "just quality"  # roda por `sh -c`: `&&` e aspas valem
 coverage_files = ["reports/lcov.info"]
 ignore_paths = ["src/legacy/**"]
 disable_layers = ["mutation"]
@@ -151,9 +168,14 @@ real_db_patterns = ["createTestContainer\\("]
 data_dirs = ["usecases"]
 ui_dirs = ["widgets"]
 ignore = ["src/components/icons/**"]
+
+# Gerado por gate.sh ci-ack: revisão por job do CI (§1)
+[ci.jobs]
+"ci.yml/test" = "3f2a9c41d07b"
+"deploy.yml/release" = "excluído: precisa do token de deploy"
 ```
 
-O campo `project` é obrigatório; as seções `[plugin]`, `[gate]`, `[limits]`, `[patterns]` e `[integration]` são opcionais (`disable_layers` registra a camada como `skip` explícito no recibo). Chaves desconhecidas ou arquivo ausente/inválido falham alto.
+O campo `project` é obrigatório; as seções `[plugin]`, `[gate]`, `[limits]`, `[patterns]`, `[integration]` e `[ci.jobs]` são opcionais (`disable_layers` registra a camada como `skip` explícito no recibo). Chaves desconhecidas ou arquivo ausente/inválido falham alto.
 
 ## 7. AGENTS.md
 

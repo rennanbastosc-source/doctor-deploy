@@ -2,7 +2,12 @@
 
 ## Não lançado
 
-- Espelho local do CI: `preflight` e `discover` detectam script `ci`/`ci:local`, alvo `make ci` ou `scripts/ci-local.*` que o `quality` não chama e avisam (gap no `discover --json`, campos `quality.ciMirror` e `quality.ciMirrorOutsideQuality`). `quality` declarado no `.doctor-deploy.toml` silencia o aviso. Antes, o portão rodava só o `quality` e os gates extras do espelho (infra, merge com a base) ficavam de fora sem aviso.
+- Correção: o portão roda o quality por `sh -c`. Antes, `quality = "a && b"` no toml executava só `a`, com `&&` e `b` como argumentos, e o recibo saía verde.
+- Espelho local do CI: `preflight` e `discover` detectam script `ci`/`ci:local`, alvo `make ci` ou `scripts/ci-local.*` que o `quality` não chama e avisam (gap no `discover --json`, campos `quality.ciMirror` e `quality.ciMirrorOutsideQuality`). Vale também com `quality` declarado no toml, e uma variante que roda o mesmo arquivo (`ci:local:fast`) conta como chamada. Antes, o portão rodava só o `quality` e os gates extras do espelho (infra, merge com a base) ficavam de fora sem aviso.
+- Protocolo de skip do quality: o portão exporta `DOCTOR_DEPLOY_SKIP_FILE`. Cada linha `nome: motivo` que o quality grava ali entra no recibo como `quality:<nome>` em `skipped` e sai nos avisos do `prepare` e do `ci`. Passo pulado por falta de ferramenta (Docker, bash) deixa de virar verde calado.
+- Camada `ci` (revisão por job): cada job do CI é declarado em `[ci.jobs]` do toml como coberto (hash do bloco revisado) ou `"excluído: <motivo>"`, via `gate.sh ci-ack`. Job novo ou alterado no diff sem revisão é vermelho, com as linhas novas, as ferramentas e actions que o quality não parece rodar e onde editar o quality. O hash inclui composite actions e workflows locais (`uses: ./...`) e templates `extends` do GitLab, e ignora comentários. Legado intocado, divergência pré-existente e declaração órfã são avisos; Jenkinsfile, Azure e Bitbucket deixam a camada em skip. `discover --json` ganha `ciJobs`.
+- Aviso de passo removido do quality (comando no toml, script `quality` ou scripts que ele roda): a direção inversa da divergência. Não reprova.
+- `gate.sh scaffold-quality [--force]`: no setup, grava um `scripts/quality.sh` fino com a instalação travada da stack e a sugestão do `discover` ativas, e os comandos do CI comentados para revisão. Recusa sobrescrever arquivo e recusa quando o projeto já tem quality.
 
 ## 0.0.3 — 2026-11-24
 

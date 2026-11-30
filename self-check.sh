@@ -442,7 +442,7 @@ esac
 mutf KILLED 9 green gremlins
 mutf LIVED 3 green "gremlins fora do diff"
 
-# espelho local do CI: script ci:local fora do quality avisa; quality que o chama, ou quality no toml, não
+# espelho local do CI: ci:local fora do quality avisa, inclusive com quality no toml; chamada direta ou por variante não
 newrepo mirror
 mkdir -p scripts && printf 'process.exit(0)\n' > scripts/ci-local.mjs
 printf '{"scripts":{"quality":"true","ci:local":"node scripts/ci-local.mjs","ci":"npm ci"}}\n' > package.json
@@ -453,10 +453,86 @@ git add -A && git commit -qm base
 "$GATE" discover --json | "$PYTHON" -c 'import json,sys; g=json.load(sys.stdin)["gaps"]; assert any("ci:local" in x for x in g), g'
 printf '{"scripts":{"quality":"npm run ci:local","ci:local":"node scripts/ci-local.mjs"}}\n' > package.json
 ! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "preflight avisou com quality chamando o ci:local" >&2; exit 1; }
+printf '{"scripts":{"quality":"pnpm ci:local:fast","ci:local":"node scripts/ci-local.mjs","ci:local:fast":"node scripts/ci-local.mjs --skip-build"}}\n' > package.json
+! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "preflight avisou com variante que roda o mesmo arquivo" >&2; exit 1; }
 printf '{"scripts":{"quality":"true","ci:local":"node scripts/ci-local.mjs"}}\n' > package.json
-printf '[gate]\nquality = "true"\n' >> .doctor-deploy.toml
-! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "preflight avisou com quality declarado no toml" >&2; exit 1; }
+printf '[gate]\nquality = "npm run quality"\n' >> .doctor-deploy.toml
+"$GATE" preflight 2>&1 | grep -q "espelho local do CI fora do quality: ci:local" || { echo "quality no toml calou o aviso do espelho" >&2; exit 1; }
+dd_toml mirror && printf '[gate]\nquality = "node scripts/ci-local.mjs"\n' >> .doctor-deploy.toml
+! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "avisou com o toml chamando o espelho" >&2; exit 1; }
 git checkout -q -- package.json .doctor-deploy.toml
+
+# quality do toml roda por shell: "a && b" com b falhando é vermelho, não verde com "&&" virando argumento
+newrepo shrepo
+printf '[gate]\nquality = "true && false"\n' >> .doctor-deploy.toml
+git add -A && git commit -qm base
+if "$GATE" prepare >/dev/null 2>&1; then echo "quality 'true && false' no toml gravou recibo verde" >&2; exit 1; fi
+
+# protocolo de skip: linha do quality em $DOCTOR_DEPLOY_SKIP_FILE vira quality:<nome> no recibo; valor herdado não vale
+newrepo skiprepo
+mkdir -p scripts .github/workflows
+printf '#!/bin/sh\necho "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"\necho "# comentário" >> "$DOCTOR_DEPLOY_SKIP_FILE"\n' > scripts/quality.sh
+printf 'jobs:\n  t:\n    steps:\n      - run: sh scripts/quality.sh\n' > .github/workflows/ci.yml
+git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
+"$GATE" prepare >/dev/null 2>&1 || { echo "prepare do skiprepo não ficou verde (job legado intocado deveria ser só aviso)" >&2; exit 1; }
+"$PYTHON" -c 'import json,sys; s=json.load(open(sys.argv[1],encoding="utf-8"))["skipped"]; assert "quality:docker" in s and not any("coment" in x for x in s), s' "$(git rev-parse --git-dir)/doctor-deploy/receipt.json"
+printf 'intruso\n' > "$WORK/herdado"
+DOCTOR_DEPLOY_SKIP_FILE="$WORK/herdado" "$GATE" ci --no-quality --json 2>/dev/null | "$PYTHON" -c 'import json,sys; s=json.load(sys.stdin)["skipped"]; assert not any(x.startswith("quality:") for x in s), s'
+
+# revisão por job do CI: hash exato no [ci.jobs]; mudança sem ci-ack é vermelha, com dica; comentário não conta
+cijob() { PYTHONUTF8=1 "$PYTHON" "$PY" layers --started 0 2>/dev/null | PYTHONUTF8=1 "$PYTHON" -c 'import json,sys; print(json.dumps(json.load(sys.stdin), ensure_ascii=False))'; }
+"$GATE" ci-ack ci.yml/t 2>/dev/null && git commit -qam "ci-ack t" && git update-ref refs/remotes/origin/main HEAD
+grep -q '^"ci.yml/t" = "[0-9a-f]\{12\}"' .doctor-deploy.toml || { echo "ci-ack não gravou o hash do job" >&2; cat .doctor-deploy.toml >&2; exit 1; }
+printf '      - run: shellcheck infra/*.sh\n' >> .github/workflows/ci.yml && git commit -qam "ci: shellcheck"
+cijob | grep -q '"ci": "red"' || { echo "job alterado sem ci-ack não ficou vermelho" >&2; exit 1; }
+cijob | grep -q '`shellcheck` não aparece no quality' || { echo "vermelho do job sem a dica da ferramenta" >&2; cijob >&2; exit 1; }
+cijob | grep -q 'scripts/quality.sh' || { echo "vermelho do job sem dizer onde editar o quality" >&2; exit 1; }
+printf 'shellcheck infra/*.sh || true\n' >> scripts/quality.sh && "$GATE" ci-ack ci.yml/t 2>/dev/null && git commit -qam "quality + ci-ack"
+cijob | grep -q '"ci": "green"' || { echo "job revisado com ci-ack continuou vermelho" >&2; cijob >&2; exit 1; }
+git update-ref refs/remotes/origin/main HEAD
+printf '# só comentário\n' >> .github/workflows/ci.yml && git commit -qam "ci: comentário"
+cijob | grep -q '"ci": "green"' || { echo "comentário no workflow deixou o job vermelho" >&2; exit 1; }
+printf '  novo:\n    steps:\n      - uses: golangci/golangci-lint-action@v6\n' >> .github/workflows/ci.yml && git commit -qam "ci: job novo"
+cijob | grep -q 'job ci.yml/novo novo sem declaração' || { echo "job novo sem declaração não ficou vermelho" >&2; cijob >&2; exit 1; }
+cijob | grep -q 'action nova `golangci/golangci-lint-action@v6`' || { echo "action nova não apareceu na dica" >&2; exit 1; }
+"$GATE" ci-ack --exclude ci.yml/novo "lint só no CI" 2>/dev/null && git commit -qam "exclui novo"
+cijob | grep -q '"ci": "green"' || { echo "job excluído com motivo continuou vermelho" >&2; cijob >&2; exit 1; }
+grep -q '"ci.yml/novo" = "excluído: lint só no CI"' .doctor-deploy.toml || { echo "exclusão sem motivo no toml" >&2; cat .doctor-deploy.toml >&2; exit 1; }
+git update-ref refs/remotes/origin/main HEAD
+mkdir -p .github/actions/lint && printf 'runs:\n  using: composite\n  steps:\n    - run: eslint .\n      shell: bash\n' > .github/actions/lint/action.yml
+# a action entra no fim do arquivo, ou seja, no job `novo` (excluído): a mudança nela tem de chegar ao job
+printf '      - uses: ./.github/actions/lint\n' >> .github/workflows/ci.yml
+git add -A && git commit -qm "ci: action local" && git update-ref refs/remotes/origin/main HEAD
+printf '    - run: shellcheck x.sh\n      shell: bash\n' >> .github/actions/lint/action.yml && git add -A && git commit -qm "action local muda"
+cijob | grep -q 'job ci.yml/novo mudou e está excluído' || { echo "mudança na composite action local não chegou ao job que a usa" >&2; cijob >&2; exit 1; }
+git reset -q --hard HEAD~1
+if "$GATE" ci-ack nao/existe >/dev/null 2>&1; then echo "ci-ack aceitou job inexistente" >&2; exit 1; fi
+printf '[ci.jobs]\n"ci.yml/t" = "qualquer"\n' > "$WORK/bad.toml" && cat .doctor-deploy.toml > "$WORK/ok.toml"
+sed -i '/^\[ci.jobs\]/,$d' .doctor-deploy.toml && cat "$WORK/bad.toml" >> .doctor-deploy.toml
+if "$GATE" preflight >/dev/null 2>&1; then echo "preflight aceitou [ci.jobs] com valor inválido" >&2; exit 1; fi
+cp "$WORK/ok.toml" .doctor-deploy.toml
+
+# passo removido do quality: aviso com o passo
+printf '#!/bin/sh\necho "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"\n' > scripts/quality.sh && git commit -qam "quality encolhe"
+cijob | grep -q 'quality: passo removido de scripts/quality.sh: `shellcheck infra/\*.sh || true`' || { echo "passo removido do quality não avisou" >&2; cijob >&2; exit 1; }
+
+# scaffold-quality: instalação travada e sugestão ativas, CI comentado por job, job com segredo fora, sem duplicar, sem sobrescrever, recusa com quality
+newrepo scafrepo
+mkdir -p .github/workflows
+printf '{"scripts":{"lint":"eslint .","typecheck":"tsc --noEmit","test:coverage":"vitest run --coverage"}}\n' > package.json
+: > pnpm-lock.yaml
+printf 'jobs:\n  t:\n    steps:\n      - run: pnpm install --frozen-lockfile\n      - run: |\n          if [ -n "$X" ]; then\n            pnpm lint:extra\n          fi\n  d:\n    steps:\n      - run: pnpm deploy --token ${{ secrets.T }}\n' > .github/workflows/ci.yml
+"$GATE" scaffold-quality 2>/dev/null || { echo "scaffold-quality falhou" >&2; exit 1; }
+sh -n scripts/quality.sh || { echo "scripts/quality.sh gerado com sintaxe inválida" >&2; exit 1; }
+grep -qx 'pnpm install --frozen-lockfile' scripts/quality.sh && grep -qx 'pnpm run lint' scripts/quality.sh && grep -qx 'pnpm run test:coverage' scripts/quality.sh || { echo "scaffold sem linhas ativas esperadas" >&2; cat scripts/quality.sh >&2; exit 1; }
+grep -qx '# pnpm lint:extra' scripts/quality.sh || { echo "scaffold não comentou o comando do CI" >&2; cat scripts/quality.sh >&2; exit 1; }
+! grep -q '^# if \|^# fi' scripts/quality.sh || { echo "scaffold copiou controle de fluxo do CI" >&2; exit 1; }
+grep -q 'job ci.yml/d usa segredo' scripts/quality.sh && ! grep -q '^# pnpm deploy' scripts/quality.sh || { echo "scaffold não separou o job com segredo" >&2; cat scripts/quality.sh >&2; exit 1; }
+! grep -q '^# pnpm install --frozen-lockfile' scripts/quality.sh || { echo "scaffold duplicou comando já ativo" >&2; exit 1; }
+if "$GATE" scaffold-quality --force >/dev/null 2>&1; then :; else echo "scaffold --force falhou" >&2; exit 1; fi
+rm scripts/quality.sh
+printf '{"scripts":{"quality":"true"}}\n' > package.json
+if "$GATE" scaffold-quality >/dev/null 2>&1; then echo "scaffold gerou com quality existente" >&2; exit 1; fi
 
 # agnóstico, Rails: constantes do Zeitwerk, request spec -> controller -> service, stub do ActiveRecord, SimpleCov
 newrepo rbrepo
