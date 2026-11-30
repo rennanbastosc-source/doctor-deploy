@@ -442,6 +442,22 @@ esac
 mutf KILLED 9 green gremlins
 mutf LIVED 3 green "gremlins fora do diff"
 
+# espelho local do CI: script ci:local fora do quality avisa; quality que o chama, ou quality no toml, não
+newrepo mirror
+mkdir -p scripts && printf 'process.exit(0)\n' > scripts/ci-local.mjs
+printf '{"scripts":{"quality":"true","ci:local":"node scripts/ci-local.mjs","ci":"npm ci"}}\n' > package.json
+git add -A && git commit -qm base
+"$GATE" preflight 2>&1 | grep -q "espelho local do CI fora do quality: ci:local" || { echo "preflight não avisou do ci:local fora do quality" >&2; exit 1; }
+! "$GATE" preflight 2>&1 | grep -q "fora do quality: ci " || { echo "preflight tratou 'npm ci' como espelho do CI" >&2; exit 1; }
+! "$GATE" preflight 2>&1 | grep -q "fora do quality: scripts/ci-local.mjs" || { echo "preflight duplicou o arquivo já chamado pelo script" >&2; exit 1; }
+"$GATE" discover --json | "$PYTHON" -c 'import json,sys; g=json.load(sys.stdin)["gaps"]; assert any("ci:local" in x for x in g), g'
+printf '{"scripts":{"quality":"npm run ci:local","ci:local":"node scripts/ci-local.mjs"}}\n' > package.json
+! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "preflight avisou com quality chamando o ci:local" >&2; exit 1; }
+printf '{"scripts":{"quality":"true","ci:local":"node scripts/ci-local.mjs"}}\n' > package.json
+printf '[gate]\nquality = "true"\n' >> .doctor-deploy.toml
+! "$GATE" preflight 2>&1 | grep -q "espelho local do CI" || { echo "preflight avisou com quality declarado no toml" >&2; exit 1; }
+git checkout -q -- package.json .doctor-deploy.toml
+
 # agnóstico, Rails: constantes do Zeitwerk, request spec -> controller -> service, stub do ActiveRecord, SimpleCov
 newrepo rbrepo
 mkdir -p app/models app/controllers app/services/pagamentos spec/requests spec/services/pagamentos coverage

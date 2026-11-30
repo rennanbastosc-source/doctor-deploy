@@ -1707,7 +1707,7 @@ def cmd_print():
         print("[doctor-deploy] nenhuma camada pulada", file=sys.stderr)
 
 
-def cmd_preflight():
+def cmd_preflight(current_quality=""):
     # Valida .doctor-deploy.toml (obrigatório) e imprime avisos das camadas opcionais.
     repo = root()
     cfg = repo_config(repo)
@@ -1727,6 +1727,11 @@ def cmd_preflight():
         "nenhum artefato de cobertura (lcov, Cobertura XML, coverprofile do Go, .resultset.json do SimpleCov): se o quality não gerar um, o diff-cover vai pular")
     for tool in needs_consent():
         print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
+    if current_quality:
+        for m in ci_mirror_outside_quality(repo, cfg, current_quality):
+            print(f"[doctor-deploy] aviso: espelho local do CI fora do quality: {m['name']} ({m['command']}); "
+                  f"o portão só roda \"{current_quality}\". Faça o quality chamá-lo ou declare quality no "
+                  f".doctor-deploy.toml (SETUP.md §0)", file=sys.stderr)
 
 
 def cmd_config_plugin_root():
@@ -1845,6 +1850,53 @@ def detect_ci(repo):
             "commands": extract_ci_commands(item),
         })
     return out
+
+
+CI_MIRROR_SCRIPT = re.compile(r"^ci(?:[:_-](?:local|all|full))?$")
+INSTALL_ONLY = re.compile(r"^\s*(?:npm|pnpm|yarn|bun)\s+(?:ci|install)\b[^&|;]*$")
+
+
+def detect_ci_mirror(repo):
+    """Espelho local do CI que o projeto já mantém: script `ci`/`ci:local`, `make ci`, `scripts/ci-local.*`."""
+    pkg = load_json(repo / "package.json") or {}
+    scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+    bodies = " ".join(v for v in scripts.values() if isinstance(v, str))
+    found = [
+        {"kind": "script", "name": name, "command": body}
+        for name, body in scripts.items()
+        if CI_MIRROR_SCRIPT.match(name) and isinstance(body, str) and not INSTALL_ONLY.match(body)
+    ]
+    mk = repo / "Makefile"
+    if mk.is_file():
+        text = mk.read_text(encoding="utf-8", errors="replace")
+        found += [{"kind": "make", "name": t, "command": f"make {t}"} for t in re.findall(r"^(ci(?:-local)?):", text, re.M)]
+    for stem in ("scripts/ci-local", "scripts/ci"):
+        for ext in (".mjs", ".js", ".sh", ".py"):
+            rel = stem + ext
+            # Arquivo que um script do package.json já chama aparece pelo script.
+            if (repo / rel).is_file() and rel not in bodies:
+                found.append({"kind": "file", "name": rel, "command": rel})
+    return found
+
+
+def ci_mirror_outside_quality(repo, cfg, current_quality):
+    """Espelhos do CI que o quality não chama. `quality` no toml é decisão do dono: não cobra."""
+    if (cfg or {}).get("quality"):
+        return []
+    pkg = load_json(repo / "package.json") or {}
+    scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+    body = scripts.get("quality")
+    text = " ".join([current_quality or "", body if isinstance(body, str) else ""])
+    # shortcut: só olha um nível (entrypoint + corpo do script quality), não segue scripts aninhados.
+    def called(m):
+        if m["command"] in text:
+            return True
+        if m["kind"] == "script":
+            return re.search(rf"(?:\brun\s+|\b(?:pnpm|yarn|bun)\s+){re.escape(m['name'])}(?![\w:-])", text) is not None
+        if m["kind"] == "make":
+            return re.search(rf"\bmake\s+(?:-\S+\s+)*{re.escape(m['name'])}\b", text) is not None
+        return False
+    return [m for m in detect_ci_mirror(repo) if not called(m)]
 
 
 def detect_stacks(repo):
@@ -2084,6 +2136,9 @@ def discover_report(repo, current_quality="", quality_error=""):
         gaps.append("sem base diferente do HEAD")
     for tool in consent_pending:
         gaps.append(f"{tool} sem consentimento")
+    mirror_gaps = ci_mirror_outside_quality(repo, cfg, current_quality) if current_quality else []
+    for m in mirror_gaps:
+        gaps.append(f"espelho local do CI fora do quality: {m['name']}")
     try:
         hook_rel = hook_file.resolve().relative_to(repo.resolve()).as_posix()
     except ValueError:
@@ -2113,6 +2168,8 @@ def discover_report(repo, current_quality="", quality_error=""):
             "configured": bool(current_quality),
             "entrypoint": current_quality,
             "suggested": suggested,
+            "ciMirror": detect_ci_mirror(repo),
+            "ciMirrorOutsideQuality": mirror_gaps,
             **({"error": quality_error} if quality_error else {}),
         },
         "coverage": {
@@ -2175,7 +2232,8 @@ def main():
     if cmd == "integration":
         raise SystemExit(cmd_integration())
     if cmd == "preflight":
-        cmd_preflight()
+        idx_q = argv.index("--quality") if "--quality" in argv else -1
+        cmd_preflight(argv[idx_q + 1] if 0 <= idx_q and idx_q + 1 < len(argv) else "")
         return
     if cmd == "needs-consent":
         cmd_needs()

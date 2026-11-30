@@ -225,7 +225,7 @@ case "$cmd" in
     else
       echo "[doctor-deploy] aviso: o pre-push é do projeto e não delega à skill; ele não consulta o recibo" >&2
     fi
-    "$PYTHON" "$PY" preflight
+    "$PYTHON" "$PY" preflight --quality "$q"
     exit "$red"
     ;;
   install-hook)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Não lançado
+
+- Espelho local do CI: `preflight` e `discover` detectam script `ci`/`ci:local`, alvo `make ci` ou `scripts/ci-local.*` que o `quality` não chama e avisam (gap no `discover --json`, campos `quality.ciMirror` e `quality.ciMirrorOutsideQuality`). `quality` declarado no `.doctor-deploy.toml` silencia o aviso. Antes, o portão rodava só o `quality` e os gates extras do espelho (infra, merge com a base) ficavam de fora sem aviso.
+
 ## 0.0.3 — 2026-11-24
 
 Compatibilidade nativa com plugins do Antigravity (`agy plugin install`) e marcador obrigatório em TOML:
