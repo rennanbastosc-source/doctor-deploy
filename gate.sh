@@ -44,6 +44,22 @@ tree_clean() {
   [ -z "$(git status --porcelain)" ]
 }
 
+# Avisos das camadas em linhas legíveis (stderr). Com "ci", fecha com puladas e GATE GREEN/RED.
+show_layers() {
+  "$PYTHON" -c '
+import json, sys
+p = json.loads(sys.argv[1])
+for w in p.get("warnings") or []:
+    print(f"[doctor-deploy] {w}", file=sys.stderr)
+if sys.argv[2] == "ci" and p.get("skipped"):
+    print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
+if p.get("red"):
+    print("[doctor-deploy] GATE RED: " + ", ".join(p["red"]), file=sys.stderr)
+elif sys.argv[2] == "ci":
+    print("[doctor-deploy] GATE GREEN", file=sys.stderr)
+' "$1" "$2"
+}
+
 # Imprime o comando do entrypoint de quality da raiz, ou nada. Não roda.
 quality_entry() {
   root=$(git rev-parse --show-toplevel)
@@ -289,7 +305,7 @@ case "$cmd" in
     layers_json=$("$PYTHON" "$PY" layers --started "$started" --quality-skips "${DOCTOR_DEPLOY_SKIP_FILE:-}")
     lstatus=$?
     set -e
-    printf '%s\n' "$layers_json"
+    show_layers "$layers_json" prepare
     if [ "$lstatus" -ne 0 ]; then
       die "GATE RED nas camadas do diff"
     fi
@@ -367,18 +383,7 @@ case "$cmd" in
     if [ "$ci_json" -eq 1 ]; then
       printf '%s\n' "$layers_json"
     fi
-    "$PYTHON" -c '
-import json, sys
-p = json.loads(sys.argv[1])
-for w in p.get("warnings") or []:
-    print(f"[doctor-deploy] {w}", file=sys.stderr)
-if p.get("skipped"):
-    print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
-if p.get("red"):
-    print("[doctor-deploy] GATE RED: " + ", ".join(p["red"]), file=sys.stderr)
-else:
-    print("[doctor-deploy] GATE GREEN", file=sys.stderr)
-' "$layers_json"
+    show_layers "$layers_json" ci
     exit "$lstatus"
     ;;
   hook-one)

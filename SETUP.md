@@ -40,20 +40,20 @@ Um entrypoint na raiz, na ordem que o `gate.sh` procura: `scripts.quality` no `p
 
 **Sem entrypoint:** `gate.sh scaffold-quality` grava um `scripts/quality.sh` fino. As linhas ativas são a instalação travada e a sugestão por stack do `discover`; os comandos achados no CI vêm comentados, para você descomentar o que roda sem segredo, na ordem do job. Ele não sobrescreve arquivo nem gera quando o projeto já tem quality (`--force` para os dois). Revise, rode e commite: o script é do projeto, não da skill.
 
-**Gate pulado registrado.** Quando o `quality` pula um passo porque falta a ferramenta na máquina (Docker, bash, python), ele não sai verde calado: anota uma linha `nome: motivo` no arquivo de `$DOCTOR_DEPLOY_SKIP_FILE`, que o portão define a cada execução. O recibo registra `quality:<nome>` em `skipped`, e o `prepare` e o `ci` imprimem. Em sh: `[ -n "${DOCTOR_DEPLOY_SKIP_FILE:-}" ] && echo "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"`; em Node: `if (process.env.DOCTOR_DEPLOY_SKIP_FILE) appendFileSync(process.env.DOCTOR_DEPLOY_SKIP_FILE, 'docker: sem Docker\n')`. Fora do portão a variável não existe, e o script segue igual.
+**Gate pulado registrado.** Quando o `quality` pula um passo porque falta a ferramenta na máquina (Docker, bash, python), ele não sai verde calado: anota uma linha `nome: motivo` no arquivo de `$DOCTOR_DEPLOY_SKIP_FILE`, que o portão define a cada execução. O recibo registra `quality:<nome>` em `skipped`, e o `prepare` e o `ci` imprimem. Em sh: `[ -n "${DOCTOR_DEPLOY_SKIP_FILE:-}" ] && echo "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"`; em Node: `if (process.env.DOCTOR_DEPLOY_SKIP_FILE) appendFileSync(process.env.DOCTOR_DEPLOY_SKIP_FILE, 'docker: sem Docker\n')`. Fora do portão a variável não existe, e o script segue igual. No Windows, `npm`/`pnpm` rodam os scripts do package.json pelo `cmd.exe`, onde a sintaxe sh acima quebra: ali, anote de dentro de um script `.sh` ou `.mjs` chamado pelo quality.
 
 **CI e quality andam juntos: revisão por job.** Cada job do CI (GitHub Actions, CircleCI, GitLab) é declarado em `[ci.jobs]` do toml de um de dois jeitos:
 
 - **coberto:** o hash do bloco do job no momento em que você conferiu que o `quality` reproduz cada passo dele;
-- **excluído:** `"excluído: <motivo>"`, para job que precisa de segredo, serviço externo ou deploy (o motivo fica na revisão da PR).
+- **excluído:** `"excluído@<hash>: <motivo>"`, para job que precisa de segredo, serviço externo ou deploy (o motivo fica na revisão da PR). O hash prende a exclusão ao bloco revisado: se o job excluído mudar (um lint novo num job de deploy, por exemplo), ele fica vermelho até alguém reconferir.
 
-Não escreva à mão: `gate.sh ci-ack` lista o estado de cada job, `gate.sh ci-ack <job>` grava a revisão e `gate.sh ci-ack --exclude <job> "<motivo>"` grava a exclusão. No setup, depois de montar o `quality`, revise job a job; `gate.sh ci-ack --all` só depois de conferir todos.
+Não escreva à mão: `gate.sh ci-ack` lista o estado de cada job, `gate.sh ci-ack <job>` grava a revisão e `gate.sh ci-ack --exclude <job> "<motivo>"` grava a exclusão. Ao gravar, o `ci-ack` mostra as linhas novas desde a última revisão conhecida (ou o job inteiro, se não há uma) e as dicas, para ninguém carimbar às cegas. `gate.sh ci-ack --all` carimba tudo o que está pendente (exclusões mantêm o motivo), mas recusa se algum job pendente tiver dica: aí é job a job. Comentários e ordem que você puser em `[ci.jobs]` ficam.
 
-O hash cobre o bloco inteiro do job, sem comentários e sem linhas em branco, mais as composite actions e os workflows locais que ele chama (`uses: ./...`) e os templates `extends` do GitLab. Qualquer mudança nele (`run`, `uses`, flag, matriz, versão) fica **vermelha** no portão até a revisão ser regravada; job novo sem declaração também. O vermelho lista as linhas novas do job, aponta ferramentas e actions que o `quality` não parece rodar e diz onde editar o `quality`. Não há casamento de texto no vermelho: o hash é exato. A comparação de ferramentas é só dica e pode errar.
+O hash cobre o bloco inteiro do job, sem comentários (de linha ou no fim da linha) e sem linhas em branco, mais o que muda o que ele roda de fora do bloco: `env` e `defaults` do topo do workflow, composite actions e workflows locais que ele chama (`uses: ./...`, inclusive aninhados), âncoras YAML (`*x`, `<<: *x`); no GitLab, `extends`, `include: local`, `default`, `variables`, `before_script` e `after_script`; no CircleCI, `orbs` e os `commands`/`executors` que o job cita. Workflow só com `on: workflow_call` não vira job próprio: entra no hash de quem o chama. `include` com curinga, remoto ou de outro projeto não é lido. Qualquer mudança nele (`run`, `uses`, flag, matriz, versão) fica **vermelha** no portão até a revisão ser regravada; job novo sem declaração também. O vermelho lista as linhas novas do job, aponta ferramentas e actions que o `quality` não parece rodar e diz onde editar o `quality`. Não há casamento de texto no vermelho: o hash é exato. A comparação de ferramentas é só dica e pode errar.
 
-Fora do vermelho: job legado sem declaração e intocado pelo diff é aviso; divergência que já existia antes do diff é aviso (pré-existente); declaração de job que sumiu do CI é aviso. Jenkinsfile, Azure Pipelines e Bitbucket não têm extração de jobs: mudança neles deixa a camada em skip.
+Fora do vermelho: job sem revisão em dia que o diff não tocou (legado sem declaração, ou CI mudado na base sem `ci-ack`) deixa a camada em **skip**, com a lista: fica no recibo, não reprova quem não mexeu no CI. Declaração de job que sumiu do CI é aviso; se um job novo tem o mesmo conteúdo de uma declaração órfã (workflow ou job renomeado), o vermelho sugere o `ci-ack` em vez de listar o job inteiro. Jenkinsfile, Azure Pipelines e Bitbucket não têm extração de jobs: mudança neles deixa a camada em skip.
 
-Na direção inversa, passo removido do `quality` (do comando no toml, do script `quality` ou dos scripts que eles rodam) gera aviso com o passo: confira se algum job ainda o cobra. Não reprova, porque o portão não sabe se o passo era redundante.
+Na direção inversa, passo removido do `quality` (do comando no toml, do script `quality` ou dos scripts `.sh` que eles rodam; runner em `.mjs` ou `.py` é código e fica de fora) gera aviso com o passo: confira se algum job ainda o cobra. Não reprova, porque o portão não sabe se o passo era redundante.
 
 **Sem segredos e sem banco externo.** O `quality` roda igual na máquina e num CI que só faça `install && quality`. Variável de ambiente que o build exige ganha um valor dummy no próprio config, não um segredo.
 
@@ -151,7 +151,7 @@ project = "meu-projeto"
 [gate]
 base_branch = "develop"
 protected_branches = ["main", "develop"]
-quality = "just quality"  # roda por `sh -c`: `&&` e aspas valem
+quality = "just quality"  # roda por `sh -c`: `&&` e aspas valem; caminho com `/`, nunca `\`
 coverage_files = ["reports/lcov.info"]
 ignore_paths = ["src/legacy/**"]
 disable_layers = ["mutation"]
@@ -172,7 +172,7 @@ ignore = ["src/components/icons/**"]
 # Gerado por gate.sh ci-ack: revisão por job do CI (§1)
 [ci.jobs]
 "ci.yml/test" = "3f2a9c41d07b"
-"deploy.yml/release" = "excluído: precisa do token de deploy"
+"deploy.yml/release" = "excluído@0d1e2f3a4b5c: precisa do token de deploy"
 ```
 
 O campo `project` é obrigatório; as seções `[plugin]`, `[gate]`, `[limits]`, `[patterns]`, `[integration]` e `[ci.jobs]` são opcionais (`disable_layers` registra a camada como `skip` explícito no recibo). Chaves desconhecidas ou arquivo ausente/inválido falham alto.

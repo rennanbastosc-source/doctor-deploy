@@ -497,14 +497,14 @@ cijob | grep -q 'job ci.yml/novo novo sem declaração' || { echo "job novo sem 
 cijob | grep -q 'action nova `golangci/golangci-lint-action@v6`' || { echo "action nova não apareceu na dica" >&2; exit 1; }
 "$GATE" ci-ack --exclude ci.yml/novo "lint só no CI" 2>/dev/null && git commit -qam "exclui novo"
 cijob | grep -q '"ci": "green"' || { echo "job excluído com motivo continuou vermelho" >&2; cijob >&2; exit 1; }
-grep -q '"ci.yml/novo" = "excluído: lint só no CI"' .doctor-deploy.toml || { echo "exclusão sem motivo no toml" >&2; cat .doctor-deploy.toml >&2; exit 1; }
+grep -q '"ci.yml/novo" = "excluído@[0-9a-f]\{12\}: lint só no CI"' .doctor-deploy.toml || { echo "exclusão sem motivo ou sem hash no toml" >&2; cat .doctor-deploy.toml >&2; exit 1; }
 git update-ref refs/remotes/origin/main HEAD
 mkdir -p .github/actions/lint && printf 'runs:\n  using: composite\n  steps:\n    - run: eslint .\n      shell: bash\n' > .github/actions/lint/action.yml
 # a action entra no fim do arquivo, ou seja, no job `novo` (excluído): a mudança nela tem de chegar ao job
 printf '      - uses: ./.github/actions/lint\n' >> .github/workflows/ci.yml
 git add -A && git commit -qm "ci: action local" && git update-ref refs/remotes/origin/main HEAD
 printf '    - run: shellcheck x.sh\n      shell: bash\n' >> .github/actions/lint/action.yml && git add -A && git commit -qm "action local muda"
-cijob | grep -q 'job ci.yml/novo mudou e está excluído' || { echo "mudança na composite action local não chegou ao job que a usa" >&2; cijob >&2; exit 1; }
+cijob | grep -q 'job ci.yml/novo mudou desde a exclusão (lint só no CI)' && cijob | grep -q '"ci": "red"' || { echo "mudança na composite action local não deixou vermelho o job excluído que a usa" >&2; cijob >&2; exit 1; }
 git reset -q --hard HEAD~1
 if "$GATE" ci-ack nao/existe >/dev/null 2>&1; then echo "ci-ack aceitou job inexistente" >&2; exit 1; fi
 printf '[ci.jobs]\n"ci.yml/t" = "qualquer"\n' > "$WORK/bad.toml" && cat .doctor-deploy.toml > "$WORK/ok.toml"
@@ -515,6 +515,75 @@ cp "$WORK/ok.toml" .doctor-deploy.toml
 # passo removido do quality: aviso com o passo
 printf '#!/bin/sh\necho "docker: sem Docker" >> "$DOCTOR_DEPLOY_SKIP_FILE"\n' > scripts/quality.sh && git commit -qam "quality encolhe"
 cijob | grep -q 'quality: passo removido de scripts/quality.sh: `shellcheck infra/\*.sh || true`' || { echo "passo removido do quality não avisou" >&2; cijob >&2; exit 1; }
+
+# extração de jobs: GitLab (extends em cadeia, âncora, include local, contexto global), CircleCI (commands, orbs),
+# GitHub (env do topo, âncora, flow, comentário inline, reutilizável só workflow_call), dica de script por interpretador
+"$PYTHON" - "$SKILL" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import layers as L
+def H(files):
+    return {k: L.job_hash(v) for k, v in L.ci_jobs(sorted(files), files.get).items()}
+def changed(a, b):
+    ha, hb = H(a), H(b)
+    return sorted(k for k in set(ha) | set(hb) if ha.get(k) != hb.get(k))
+def edit(files, path, old, new):
+    assert old in files[path], old
+    return {**files, path: files[path].replace(old, new)}
+GH, GL, CC = ".github/workflows/ci.yml", ".gitlab-ci.yml", ".circleci/config.yml"
+gl = {GL: "include:\n  - local: ci/test.yml\nvariables:\n  A: '1'\n.base: &b\n  image: node\n.tpl:\n  extends: .base2\n"
+          ".base2:\n  script:\n    - npm test\nlint:\n  <<: *b\n  script:\n    - npm run lint\nunit:\n  extends: .tpl\n",
+      "ci/test.yml": "e2e:\n  script:\n    - npm run e2e\n"}
+assert sorted(H(gl)) == ["gitlab-ci/e2e", "gitlab-ci/lint", "gitlab-ci/unit"], H(gl)
+assert changed(gl, edit(gl, GL, "- npm test", "- npm test --ci")) == ["gitlab-ci/unit"], "extends em cadeia"
+assert changed(gl, edit(gl, GL, "image: node", "image: node:22")) == ["gitlab-ci/lint"], "âncora <<: *b"
+assert changed(gl, edit(gl, "ci/test.yml", "npm run e2e", "npm run e2e:ci")) == ["gitlab-ci/e2e"], "include local"
+assert len(changed(gl, edit(gl, GL, "A: '1'", "A: '2'"))) == 3, "variables global"
+cc = {CC: "version: 2.1\norbs:\n  node: circleci/node@5\ncommands:\n  check:\n    steps:\n      - run: npm test\n"
+          "jobs:\n  test:\n    steps:\n      - check\n  build:\n    steps:\n      - run: npm run build\n"}
+assert sorted(H(cc)) == ["circleci/build", "circleci/test"], H(cc)
+assert changed(cc, edit(cc, CC, "- run: npm test", "- run: npm test --ci")) == ["circleci/test"], "command citado"
+assert changed(cc, edit(cc, CC, "node@5", "node@6")) == ["circleci/build", "circleci/test"], "orbs"
+gh = {GH: "env:\n  CI: '1'\njobs:\n  t: &t\n    steps:\n      - run: tsc  # tipos\n  f: {runs-on: x, steps: [{run: a}]}\n",
+      ".github/workflows/r.yml": "on:\n  workflow_call:\njobs:\n  r:\n    steps:\n      - run: x\n",
+      ".github/workflows/both.yml": "on: [push, workflow_call]\njobs:\n  b:\n    steps:\n      - run: y\n"}
+assert sorted(H(gh)) == ["both.yml/b", "ci.yml/f", "ci.yml/t"], H(gh)
+assert changed(gh, edit(gh, GH, "CI: '1'", "CI: '2'")) == ["ci.yml/f", "ci.yml/t"], "env do topo"
+assert changed(gh, edit(gh, GH, "# tipos", "# outro")) == [], "comentário inline"
+assert changed(gh, edit(gh, GH, "run: a}", "run: b}")) == ["ci.yml/f"], "flow"
+assert L._strip_yaml_comment("echo 'a # b' # c") == "echo 'a # b' "
+assert L._step_tool("bash ./scripts/x.sh --fast") == "scripts/x.sh" and L._step_tool("python -m pytest") == "pytest"
+assert L.SETUP_ACTION.match("actions/checkout@v4") and not L.SETUP_ACTION.match("golangci/golangci-lint-action@v6")
+PY
+
+# revisão por job, segunda leva: mudança fora do diff vira skip no recibo, --all recusa com dica, comentário fica,
+# rename sugere ci-ack, prepare imprime avisos legíveis, runner .mjs não vira "passo removido"
+newrepo jobrepo
+mkdir -p scripts .github/workflows
+printf 'echo tsc\n' > scripts/quality.sh
+printf 'jobs:\n  t:\n    steps:\n      - run: tsc\n' > .github/workflows/ci.yml
+"$GATE" ci-ack ci.yml/t 2>/dev/null
+git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
+printf '      - run: shellcheck x.sh\n' >> .github/workflows/ci.yml && git commit -qam "ci pela UI" && git update-ref refs/remotes/origin/main HEAD
+printf 'x\n' > nota.txt && git add -A && git commit -qm "meu diff"
+layer ci skip "job mudado fora do diff não deixou a camada ci em skip"
+"$GATE" prepare >/dev/null 2>&1 || { echo "prepare com drift do CI fora do diff não ficou verde" >&2; exit 1; }
+"$PYTHON" -c 'import json,sys; assert "ci" in json.load(open(sys.argv[1],encoding="utf-8"))["skipped"]' "$(git rev-parse --git-dir)/doctor-deploy/receipt.json" || { echo "drift do CI fora do recibo" >&2; exit 1; }
+awk '{print} /^\[ci\.jobs\]/{print "# revisado com o time"}' .doctor-deploy.toml > "$WORK/t.toml" && cp "$WORK/t.toml" .doctor-deploy.toml
+if "$GATE" ci-ack --all >/dev/null 2>&1; then echo "ci-ack --all carimbou job com dica (shellcheck fora do quality)" >&2; exit 1; fi
+printf 'echo tsc\nshellcheck x.sh || true\n' > scripts/quality.sh
+"$GATE" ci-ack --all 2>/dev/null || { echo "ci-ack --all recusou sem dica" >&2; exit 1; }
+grep -q '^# revisado com o time' .doctor-deploy.toml || { echo "ci-ack apagou comentário de [ci.jobs]" >&2; cat .doctor-deploy.toml >&2; exit 1; }
+git commit -qam "quality + ack" && git update-ref refs/remotes/origin/main HEAD
+git mv .github/workflows/ci.yml .github/workflows/main.yml && git commit -qm "renomeia workflow"
+cijob | grep -q 'main.yml/t: mesmo conteúdo de ci.yml/t' || { echo "rename de workflow sem a dica de ci-ack" >&2; cijob >&2; exit 1; }
+"$GATE" prepare > "$WORK/prep.out" 2>&1 || true
+grep -q '^\[doctor-deploy\] ci: job main.yml/t' "$WORK/prep.out" && ! grep -q '{"layers"' "$WORK/prep.out" || { echo "prepare não imprimiu os avisos legíveis" >&2; cat "$WORK/prep.out" >&2; exit 1; }
+newrepo mjsrepo
+mkdir -p scripts && printf 'const a = 1;\nrun("lint");\n' > scripts/run.mjs && printf '[gate]\nquality = "node scripts/run.mjs"\n' >> .doctor-deploy.toml
+git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
+printf 'run("lint");\n' > scripts/run.mjs && git commit -qam "refatora runner"
+! cijob | grep -q 'passo removido' || { echo "refatoração do runner .mjs virou passo removido" >&2; exit 1; }
 
 # scaffold-quality: instalação travada e sugestão ativas, CI comentado por job, job com segredo fora, sem duplicar, sem sobrescrever, recusa com quality
 newrepo scafrepo
