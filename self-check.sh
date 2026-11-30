@@ -508,7 +508,7 @@ cijob | grep -q 'job ci.yml/novo mudou e está excluído' || { echo "mudança na
 git reset -q --hard HEAD~1
 if "$GATE" ci-ack nao/existe >/dev/null 2>&1; then echo "ci-ack aceitou job inexistente" >&2; exit 1; fi
 printf '[ci.jobs]\n"ci.yml/t" = "qualquer"\n' > "$WORK/bad.toml" && cat .doctor-deploy.toml > "$WORK/ok.toml"
-sed -i '/^\[ci.jobs\]/,$d' .doctor-deploy.toml && cat "$WORK/bad.toml" >> .doctor-deploy.toml
+sed '/^\[ci.jobs\]/,$d' "$WORK/ok.toml" > .doctor-deploy.toml && cat "$WORK/bad.toml" >> .doctor-deploy.toml
 if "$GATE" preflight >/dev/null 2>&1; then echo "preflight aceitou [ci.jobs] com valor inválido" >&2; exit 1; fi
 cp "$WORK/ok.toml" .doctor-deploy.toml
 
