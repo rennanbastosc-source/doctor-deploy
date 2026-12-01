@@ -2316,12 +2316,13 @@ def print_readiness(repo, cfg):
     """Relatório de prontidão do preflight: ferramenta ausente por camada, com o comando de instalação."""
     missing = missing_tools(repo, cfg)
     for t in missing:
-        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "dependência do projeto ou da stack, a skill não instala"
+        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else (
+            t["hint"] or "dependência do projeto ou da stack, a skill não instala")
         tag = " [recusado: gate.sh consent " + t["tool"] + " yes reabre]" if t["declined"] and t["install"] else ""
         print(f"[doctor-deploy] aviso: {t['layer']}: {t['why']}{tag}; {how}", file=sys.stderr)
     if missing:
         layers = ", ".join(dict.fromkeys(t["layer"] for t in missing))
-        print(f"[doctor-deploy] aviso: prontidão: camadas que pulam por ferramenta nesta máquina: {layers}", file=sys.stderr)
+        print(f"[doctor-deploy] aviso: prontidão: camadas que pulam nesta máquina (ferramenta ausente ou recusada): {layers}", file=sys.stderr)
     else:
         print("[doctor-deploy] ok: prontidão: nenhuma ferramenta das camadas faltando nesta máquina", file=sys.stderr)
     for tool in needs_consent():
@@ -2551,13 +2552,14 @@ CONSENT_TOOLS = {"lizard", "mutation", "gremlins", *(cmd[0] for cmd in AUDIT.val
 
 
 def missing_tools(repo, cfg):
-    """O que falta nesta máquina para as camadas rodarem: [{layer, tool, why, install, declined}].
-    install é sempre um comando; vazio = dependência do projeto ou da stack (Stryker, mutant, npm...), só informar."""
+    """O que falta nesta máquina para as camadas rodarem: [{layer, tool, why, install, hint, declined}].
+    install é sempre um comando; vazio = só informar: hint diz o que fazer, ou é dependência do projeto ou da stack."""
     consent = load_json(consent_path()) or {}
     out = []
 
-    def add(layer, tool, why, install):
-        out.append({"layer": layer, "tool": tool, "why": why, "install": install, "declined": consent.get(tool) == "no"})
+    def add(layer, tool, why, install, hint=""):
+        out.append({"layer": layer, "tool": tool, "why": why, "install": install, "hint": hint,
+                    "declined": consent.get(tool) == "no"})
 
     if not shutil.which("lizard"):
         add("cc", "lizard", "lizard ausente", TOOL_INSTALL["lizard"])
@@ -2571,7 +2573,7 @@ def missing_tools(repo, cfg):
                 add("audit", cmd[0], f"{cmd[0]} ausente ({path})", TOOL_INSTALL.get(cmd[0], ""))
     if has_mutator():
         if consent.get("mutation") == "no":
-            add("mutation", "mutation", "mutação recusada (gate.sh consent mutation yes reativa)", "")
+            add("mutation", "mutation", "mutação recusada nesta máquina (mutador presente)", "", "gate.sh consent mutation yes reativa")
     elif (repo / "go.mod").exists():
         # gremlins é ferramenta da máquina (SETUP.md §4); Stryker e mutant são dependência do projeto.
         add("mutation", "gremlins", "gremlins ausente (go.mod)", TOOL_INSTALL["gremlins"])
