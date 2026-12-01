@@ -2312,7 +2312,7 @@ def print_readiness(repo, cfg):
     """Relatório de prontidão do preflight: ferramenta ausente por camada, com o comando de instalação."""
     missing = missing_tools(repo, cfg)
     for t in missing:
-        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "decisão do projeto (SETUP.md §4)"
+        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "dependência do projeto ou da stack, a skill não instala"
         tag = " [recusado: gate.sh consent " + t["tool"] + " yes reabre]" if t["declined"] and t["install"] else ""
         print(f"[doctor-deploy] aviso: {t['layer']}: {t['why']}{tag}; {how}", file=sys.stderr)
     if missing:
@@ -2541,13 +2541,14 @@ TOOL_INSTALL = {
     "govulncheck": "go install golang.org/x/vuln/cmd/govulncheck@latest",
     "bundle-audit": "gem install bundler-audit",
     "cargo-audit": "cargo install cargo-audit",
+    "gremlins": "go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0",
 }
-CONSENT_TOOLS = {"lizard", "mutation", *(cmd[0] for cmd in AUDIT.values())}
+CONSENT_TOOLS = {"lizard", "mutation", "gremlins", *(cmd[0] for cmd in AUDIT.values())}
 
 
 def missing_tools(repo, cfg):
     """O que falta nesta máquina para as camadas rodarem: [{layer, tool, why, install, declined}].
-    install vazio: não é oferta de instalação (mutador é decisão do projeto, SETUP.md §4)."""
+    install é sempre um comando; vazio = dependência do projeto ou da stack (Stryker, mutant, npm...), só informar."""
     consent = load_json(consent_path()) or {}
     out = []
 
@@ -2563,12 +2564,15 @@ def missing_tools(repo, cfg):
         if cmd and cmd[0] not in seen and not is_ignored(path, cfg):
             seen.add(cmd[0])
             if not shutil.which(cmd[0]):
-                add("audit", cmd[0], f"{cmd[0]} ausente ({path})", TOOL_INSTALL.get(cmd[0], f"instale o {cmd[0]} (gerenciador do lock)"))
+                add("audit", cmd[0], f"{cmd[0]} ausente ({path})", TOOL_INSTALL.get(cmd[0], ""))
     if has_mutator():
         if consent.get("mutation") == "no":
             add("mutation", "mutation", "mutação recusada (gate.sh consent mutation yes reativa)", "")
-    elif any((repo / f).exists() for f in ("package.json", "go.mod", "Gemfile")):
-        add("mutation", "mutation", "sem mutador (Stryker, gremlins ou mutant)", "")
+    elif (repo / "go.mod").exists():
+        # gremlins é ferramenta da máquina (SETUP.md §4); Stryker e mutant são dependência do projeto.
+        add("mutation", "gremlins", "gremlins ausente (go.mod)", TOOL_INSTALL["gremlins"])
+    elif any((repo / f).exists() for f in ("package.json", "Gemfile")):
+        add("mutation", "mutation", "sem mutador (Stryker ou mutant)", "")
     return out
 
 

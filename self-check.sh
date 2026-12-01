@@ -770,6 +770,29 @@ try:
 except SystemExit:
     pass
 PY
+# Go: gremlins é ferramenta da máquina (oferece comando); gerenciador do lock só informa, sem comando
+newrepo readygo
+printf 'module example.com/r\n\ngo 1.22\n' > go.mod
+printf '%s\n' '{"lockfileVersion":3}' > package-lock.json
+git add -A && git commit -qm a
+XDG_CONFIG_HOME="$WORK/xdg-ready-go" "$PYTHON" - "$SKILL" <<'PY'
+import contextlib, io, shutil, sys
+sys.path.insert(0, sys.argv[1])
+import layers as L
+real = shutil.which
+L.shutil.which = lambda n, *a, **k: None if n in ("gremlins", "npm") else real(n, *a, **k)
+repo = L.root()
+m = {t["tool"]: t for t in L.missing_tools(repo, L.repo_config(repo))}
+assert m["gremlins"]["layer"] == "mutation" and m["gremlins"]["install"].startswith("go install github.com/go-gremlins/"), m
+assert m["npm"]["install"] == "", m
+assert "mutation" not in m, m
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    L.cmd_preflight()
+out = err.getvalue()
+assert "audit: npm ausente (package-lock.json); dependência do projeto ou da stack, a skill não instala" in out, out
+L.cmd_consent("gremlins", "no")
+PY
 
 # added_lines_map em lote (inclusive arquivo com espaço) e audit de uv.lock via pip-audit falso
 newrepo batchrepo
