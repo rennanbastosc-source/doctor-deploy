@@ -28,3 +28,16 @@ jobs:
       - run: pip install lizard
       - run: sh self-check.sh
 
+  # Camadas do diff (cc, tamanho, mocks, integração...) com o próprio portão; o quality é o self-check acima.
+  gate:
+    name: gate (camadas do diff)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./
+        with:
+          run-quality: "false"
+
