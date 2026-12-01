@@ -2,8 +2,17 @@
 
 ## Não lançado
 
+## 0.0.5 — 2026-12-01
+
+Relatório de prontidão com instalação só por aprovação, portão no CI das PRs e `*` para cobrar o recibo em toda branch (#47).
+
 - Relatório de prontidão: `preflight` lista cada camada que pula nesta máquina por ferramenta ausente (lizard, ferramenta de audit de qualquer lock do repo, mutador), com o comando de instalação no usuário, e o `discover --json` ganha `missingTools`. O `SKILL.md` troca a regra só do lizard por uma geral: o agente mostra o relatório e pergunta ferramenta por ferramenta, e nada é instalado sem um sim explícito. `gate.sh consent` aceita as ferramentas de audit; a recusa fica registrada e o relatório segue listando.
 - `*` em `protected_branches` / `PUSH_GATE_BRANCHES` faz o `pre-push` cobrar o recibo no push de qualquer branch, inclusive a da PR (#47). Deleção e tag seguem puladas; sem a skill, o shim bloqueia qualquer ref.
+- CI do próprio repo roda as camadas do diff do portão nas PRs (job `gate`, com a action da `main`), não só o self-check (#52).
+- `gate.sh ci` com base pedida (`--base` ou `GITHUB_BASE_REF`) que não resolve agora é GATE RED; antes as camadas pulavam e o resultado era verde (#52).
+- Base com barra (`feat/x`) que só existe como `origin/feat/x`, caso de PR empilhada no checkout do Actions, agora resolve (#52).
+- Action: `install-lizard` falha o passo quando o lizard não instala, em vez de deixar a camada cc em skip calado (#52).
+- Relatório de prontidão: mutação recusada com mutador presente diz como reativar, em vez de "dependência do projeto".
 
 ## 0.0.4 — 2026-12-01
 
