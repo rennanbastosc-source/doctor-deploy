@@ -2295,8 +2295,7 @@ def cmd_preflight(current_quality=""):
     cov = cov_hits[0] if cov_hits else None
     say(cov, f"cobertura em {', '.join(cov_hits)} (o portão exige que o quality a regenere)",
         "nenhum artefato de cobertura (lcov, Cobertura XML, coverprofile do Go, .resultset.json do SimpleCov): se o quality não gerar um, o diff-cover vai pular")
-    for tool in needs_consent():
-        print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
+    print_readiness(repo, cfg)
     rows = ci_job_status(repo, cfg)
     pending = [r["id"] for r in rows if r["state"] in CI_PENDING]
     say(not pending, f"{len(rows)} job(s) do CI revisados ou excluídos em [ci.jobs]" if rows else "sem jobs de CI para revisar",
@@ -2307,6 +2306,23 @@ def cmd_preflight(current_quality=""):
             print(f"[doctor-deploy] aviso: espelho local do CI fora do quality: {m['name']} ({m['command']}); "
                   f"o portão só roda \"{current_quality}\". Faça o quality chamá-lo ou declare quality no "
                   f".doctor-deploy.toml (SETUP.md §0)", file=sys.stderr)
+
+
+def print_readiness(repo, cfg):
+    """Relatório de prontidão do preflight: ferramenta ausente por camada, com o comando de instalação."""
+    missing = missing_tools(repo, cfg)
+    for t in missing:
+        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "dependência do projeto ou da stack, a skill não instala"
+        tag = " [recusado: gate.sh consent " + t["tool"] + " yes reabre]" if t["declined"] and t["install"] else ""
+        print(f"[doctor-deploy] aviso: {t['layer']}: {t['why']}{tag}; {how}", file=sys.stderr)
+    if missing:
+        layers = ", ".join(dict.fromkeys(t["layer"] for t in missing))
+        print(f"[doctor-deploy] aviso: prontidão: camadas que pulam por ferramenta nesta máquina: {layers}", file=sys.stderr)
+    else:
+        print("[doctor-deploy] ok: prontidão: nenhuma ferramenta das camadas faltando nesta máquina", file=sys.stderr)
+    for tool in needs_consent():
+        if tool not in {t["tool"] for t in missing}:
+            print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
 
 
 CI_STATE_LABEL = {
@@ -2509,10 +2525,55 @@ def needs_consent():
     tools = []
     if not shutil.which("lizard") and "lizard" not in consent:
         tools.append("lizard")
-    has_mutator = stryker_exe() or (shutil.which("gremlins") and Path("go.mod").exists()) or mutant_configured()
-    if has_mutator and "mutation" not in consent:
+    if has_mutator() and "mutation" not in consent:
         tools.append("mutation")
     return tools
+
+
+def has_mutator():
+    return stryker_exe() or (shutil.which("gremlins") and Path("go.mod").exists()) or mutant_configured()
+
+
+# Instalação no usuário, nunca no manifesto do projeto; o agente só roda depois do sim explícito.
+TOOL_INSTALL = {
+    "lizard": "pipx install lizard (ou uv tool install lizard)",
+    "pip-audit": "pipx install pip-audit (ou uv tool install pip-audit)",
+    "govulncheck": "go install golang.org/x/vuln/cmd/govulncheck@latest",
+    "bundle-audit": "gem install bundler-audit",
+    "cargo-audit": "cargo install cargo-audit",
+    "gremlins": "go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0",
+}
+CONSENT_TOOLS = {"lizard", "mutation", "gremlins", *(cmd[0] for cmd in AUDIT.values())}
+
+
+def missing_tools(repo, cfg):
+    """O que falta nesta máquina para as camadas rodarem: [{layer, tool, why, install, declined}].
+    install é sempre um comando; vazio = dependência do projeto ou da stack (Stryker, mutant, npm...), só informar."""
+    consent = load_json(consent_path()) or {}
+    out = []
+
+    def add(layer, tool, why, install):
+        out.append({"layer": layer, "tool": tool, "why": why, "install": install, "declined": consent.get(tool) == "no"})
+
+    if not shutil.which("lizard"):
+        add("cc", "lizard", "lizard ausente", TOOL_INSTALL["lizard"])
+    # Lock do repo inteiro, não só do diff: o próximo diff que tocar o lock não pode ser a primeira notícia.
+    seen = set()
+    for path in git("ls-files").stdout.splitlines():
+        cmd = AUDIT.get(os.path.basename(path))
+        if cmd and cmd[0] not in seen and not is_ignored(path, cfg):
+            seen.add(cmd[0])
+            if not shutil.which(cmd[0]):
+                add("audit", cmd[0], f"{cmd[0]} ausente ({path})", TOOL_INSTALL.get(cmd[0], ""))
+    if has_mutator():
+        if consent.get("mutation") == "no":
+            add("mutation", "mutation", "mutação recusada (gate.sh consent mutation yes reativa)", "")
+    elif (repo / "go.mod").exists():
+        # gremlins é ferramenta da máquina (SETUP.md §4); Stryker e mutant são dependência do projeto.
+        add("mutation", "gremlins", "gremlins ausente (go.mod)", TOOL_INSTALL["gremlins"])
+    elif any((repo / f).exists() for f in ("package.json", "Gemfile")):
+        add("mutation", "mutation", "sem mutador (Stryker ou mutant)", "")
+    return out
 
 
 def cmd_needs():
@@ -2521,7 +2582,7 @@ def cmd_needs():
 
 
 def cmd_consent(tool, answer):
-    if tool not in {"lizard", "mutation"} or answer not in {"yes", "no"}:
+    if tool not in CONSENT_TOOLS or answer not in {"yes", "no"}:
         raise SystemExit("consent inválido")
     path = consent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2969,8 +3030,13 @@ def discover_report(repo, current_quality="", quality_error=""):
         gaps.append("sem artefato de cobertura")
     if not base:
         gaps.append("sem base diferente do HEAD")
+    missing = missing_tools(repo, cfg)
+    for t in missing:
+        if not t["declined"]:
+            gaps.append(f"{t['layer']}: {t['why']}")
     for tool in consent_pending:
-        gaps.append(f"{tool} sem consentimento")
+        if tool not in {t["tool"] for t in missing}:
+            gaps.append(f"{tool} sem consentimento")
     mirror_gaps = ci_mirror_outside_quality(repo, cfg, current_quality) if current_quality else []
     for m in mirror_gaps:
         gaps.append(f"espelho local do CI fora do quality: {m['name']}")
@@ -3017,6 +3083,7 @@ def discover_report(repo, current_quality="", quality_error=""):
             "configured": bool(cov_files),
         },
         "needsConsent": consent_pending,
+        "missingTools": missing,
         "gaps": gaps,
     }
 

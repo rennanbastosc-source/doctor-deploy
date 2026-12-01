@@ -2,6 +2,7 @@
 
 ## Não lançado
 
+- Relatório de prontidão: `preflight` lista cada camada que pula nesta máquina por ferramenta ausente (lizard, ferramenta de audit de qualquer lock do repo, mutador), com o comando de instalação no usuário, e o `discover --json` ganha `missingTools`. O `SKILL.md` troca a regra só do lizard por uma geral: o agente mostra o relatório e pergunta ferramenta por ferramenta, e nada é instalado sem um sim explícito. `gate.sh consent` aceita as ferramentas de audit; a recusa fica registrada e o relatório segue listando.
 - `*` em `protected_branches` / `PUSH_GATE_BRANCHES` faz o `pre-push` cobrar o recibo no push de qualquer branch, inclusive a da PR (#47). Deleção e tag seguem puladas; sem a skill, o shim bloqueia qualquer ref.
 
 ## 0.0.4 — 2026-12-01

@@ -733,6 +733,67 @@ if printf 'refs/heads/feat/x %s refs/heads/feat/x %s\n' "$H" "$ZERO" | "$SKILL/p
   echo "pre-push ignorou protected_branches = [\"*\"] do .doctor-deploy.toml" >&2; exit 1
 fi
 
+# prontidão: preflight e discover listam ferramenta ausente com o comando de instalação; recusa segue listada
+newrepo readyrepo
+printf '%s\n' '[[package]]' > Cargo.lock
+printf '%s\n' '{"name":"r"}' > package.json
+git add -A && git commit -qm a
+XDG_CONFIG_HOME="$WORK/xdg-ready" "$PYTHON" - "$SKILL" <<'PY'
+import contextlib, io, shutil, sys
+sys.path.insert(0, sys.argv[1])
+import layers as L
+real = shutil.which
+L.shutil.which = lambda n, *a, **k: None if n in ("lizard", "cargo-audit", "gremlins") else real(n, *a, **k)
+repo = L.root()
+cfg = L.repo_config(repo)
+m = {t["tool"]: t for t in L.missing_tools(repo, cfg)}
+assert m["lizard"]["layer"] == "cc" and "pipx install lizard" in m["lizard"]["install"], m
+assert m["cargo-audit"]["layer"] == "audit" and "cargo install cargo-audit" in m["cargo-audit"]["install"], m
+assert m["mutation"]["install"] == "", m
+assert not any(t["declined"] for t in m.values()), m
+L.cmd_consent("lizard", "no")
+L.cmd_consent("cargo-audit", "yes")
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    L.cmd_preflight()
+out = err.getvalue()
+assert "cc: lizard ausente [recusado" in out, out
+assert "audit: cargo-audit ausente (Cargo.lock); instalar no usuário, só com aprovação: cargo install cargo-audit" in out, out
+assert "prontidão: camadas que pulam por ferramenta nesta máquina: cc, audit, mutation" in out, out
+assert "sem consentimento" not in out, out
+d = L.discover_report(repo)
+assert [t["tool"] for t in d["missingTools"]] == ["lizard", "cargo-audit", "mutation"], d["missingTools"]
+assert not any("lizard" in g for g in d["gaps"]) and any("cargo-audit" in g for g in d["gaps"]), d["gaps"]
+try:
+    L.cmd_consent("rm", "yes")
+    raise AssertionError("consent aceitou ferramenta desconhecida")
+except SystemExit:
+    pass
+PY
+# Go: gremlins é ferramenta da máquina (oferece comando); gerenciador do lock só informa, sem comando
+newrepo readygo
+printf 'module example.com/r\n\ngo 1.22\n' > go.mod
+printf '%s\n' '{"lockfileVersion":3}' > package-lock.json
+git add -A && git commit -qm a
+XDG_CONFIG_HOME="$WORK/xdg-ready-go" "$PYTHON" - "$SKILL" <<'PY'
+import contextlib, io, shutil, sys
+sys.path.insert(0, sys.argv[1])
+import layers as L
+real = shutil.which
+L.shutil.which = lambda n, *a, **k: None if n in ("gremlins", "npm") else real(n, *a, **k)
+repo = L.root()
+m = {t["tool"]: t for t in L.missing_tools(repo, L.repo_config(repo))}
+assert m["gremlins"]["layer"] == "mutation" and m["gremlins"]["install"].startswith("go install github.com/go-gremlins/"), m
+assert m["npm"]["install"] == "", m
+assert "mutation" not in m, m
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    L.cmd_preflight()
+out = err.getvalue()
+assert "audit: npm ausente (package-lock.json); dependência do projeto ou da stack, a skill não instala" in out, out
+L.cmd_consent("gremlins", "no")
+PY
+
 # added_lines_map em lote (inclusive arquivo com espaço) e audit de uv.lock via pip-audit falso
 newrepo batchrepo
 mkdir -p src
