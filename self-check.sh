@@ -759,7 +759,7 @@ with contextlib.redirect_stderr(err):
 out = err.getvalue()
 assert "cc: lizard ausente [recusado" in out, out
 assert "audit: cargo-audit ausente (Cargo.lock); instalar no usuário, só com aprovação: cargo install cargo-audit" in out, out
-assert "prontidão: camadas que pulam por ferramenta nesta máquina: cc, audit, mutation" in out, out
+assert "prontidão: camadas que pulam nesta máquina (ferramenta ausente ou recusada): cc, audit, mutation" in out, out
 assert "sem consentimento" not in out, out
 d = L.discover_report(repo)
 assert [t["tool"] for t in d["missingTools"]] == ["lizard", "cargo-audit", "mutation"], d["missingTools"]
@@ -792,6 +792,25 @@ with contextlib.redirect_stderr(err):
 out = err.getvalue()
 assert "audit: npm ausente (package-lock.json); dependência do projeto ou da stack, a skill não instala" in out, out
 L.cmd_consent("gremlins", "no")
+PY
+# mutador presente e mutação recusada: diz como reativar, sem chamar o mutador de dependência a instalar
+newrepo readymut
+mkdir -p node_modules/.bin
+printf '%s\n' node_modules > .gitignore
+printf '%s\n' '{"name":"m"}' > package.json
+printf '#!/bin/sh\n' > node_modules/.bin/stryker && cp node_modules/.bin/stryker node_modules/.bin/stryker.cmd
+git add -A && git commit -qm a
+XDG_CONFIG_HOME="$WORK/xdg-ready-mut" "$PYTHON" - "$SKILL" <<'PY'
+import contextlib, io, sys
+sys.path.insert(0, sys.argv[1])
+import layers as L
+L.cmd_consent("mutation", "no")
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    L.cmd_preflight()
+out = err.getvalue()
+assert "mutation: mutação recusada nesta máquina (mutador presente); gate.sh consent mutation yes reativa" in out, out
+assert "dependência do projeto" not in out, out
 PY
 
 # added_lines_map em lote (inclusive arquivo com espaço) e audit de uv.lock via pip-audit falso
