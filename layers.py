@@ -2295,16 +2295,7 @@ def cmd_preflight(current_quality=""):
     cov = cov_hits[0] if cov_hits else None
     say(cov, f"cobertura em {', '.join(cov_hits)} (o portão exige que o quality a regenere)",
         "nenhum artefato de cobertura (lcov, Cobertura XML, coverprofile do Go, .resultset.json do SimpleCov): se o quality não gerar um, o diff-cover vai pular")
-    missing = missing_tools(repo, cfg)
-    for t in missing:
-        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "decisão do projeto (SETUP.md §4)"
-        tag = " [recusado: gate.sh consent " + t["tool"] + " yes reabre]" if t["declined"] and t["install"] else ""
-        print(f"[doctor-deploy] aviso: {t['layer']}: {t['why']}{tag}; {how}", file=sys.stderr)
-    say(not missing, "prontidão: nenhuma ferramenta das camadas faltando nesta máquina",
-        f"prontidão: camadas que pulam por ferramenta nesta máquina: {', '.join(dict.fromkeys(t['layer'] for t in missing))}")
-    for tool in needs_consent():
-        if tool not in {t["tool"] for t in missing}:
-            print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
+    print_readiness(repo, cfg)
     rows = ci_job_status(repo, cfg)
     pending = [r["id"] for r in rows if r["state"] in CI_PENDING]
     say(not pending, f"{len(rows)} job(s) do CI revisados ou excluídos em [ci.jobs]" if rows else "sem jobs de CI para revisar",
@@ -2315,6 +2306,23 @@ def cmd_preflight(current_quality=""):
             print(f"[doctor-deploy] aviso: espelho local do CI fora do quality: {m['name']} ({m['command']}); "
                   f"o portão só roda \"{current_quality}\". Faça o quality chamá-lo ou declare quality no "
                   f".doctor-deploy.toml (SETUP.md §0)", file=sys.stderr)
+
+
+def print_readiness(repo, cfg):
+    """Relatório de prontidão do preflight: ferramenta ausente por camada, com o comando de instalação."""
+    missing = missing_tools(repo, cfg)
+    for t in missing:
+        how = f"instalar no usuário, só com aprovação: {t['install']}" if t["install"] else "decisão do projeto (SETUP.md §4)"
+        tag = " [recusado: gate.sh consent " + t["tool"] + " yes reabre]" if t["declined"] and t["install"] else ""
+        print(f"[doctor-deploy] aviso: {t['layer']}: {t['why']}{tag}; {how}", file=sys.stderr)
+    if missing:
+        layers = ", ".join(dict.fromkeys(t["layer"] for t in missing))
+        print(f"[doctor-deploy] aviso: prontidão: camadas que pulam por ferramenta nesta máquina: {layers}", file=sys.stderr)
+    else:
+        print("[doctor-deploy] ok: prontidão: nenhuma ferramenta das camadas faltando nesta máquina", file=sys.stderr)
+    for tool in needs_consent():
+        if tool not in {t["tool"] for t in missing}:
+            print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
 
 
 CI_STATE_LABEL = {
