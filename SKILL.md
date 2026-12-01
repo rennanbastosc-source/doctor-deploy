@@ -19,7 +19,7 @@ O portão existe para não subir vermelho. Repetir um verde já gravado é o bug
 
 - **Preparo** ("prepara o merge", "prepara a PR", "deixa pronto"): rode o portão, grave o recibo, pare. Não faça push e não crie a PR: "prepara a PR" é deixar o commit pronto para ela. `gh pr create` só quando o usuário pedir a PR.
 - **Push/merge** ("faz o push", "mergear", "squash-merge", "sobe pra main"): confira o recibo primeiro. Se for válido, faça a operação e não rode o quality de novo.
-- **Push para branch não protegida** (fora de `PUSH_GATE_BRANCHES`, padrão `main,master`): o hook não age, e o agente não roda `check` nem `prepare`. O portão protege a branch principal; na PR, quem cobra é o CI do projeto, quando existe. Se o usuário pedir o preparo, é o modo Preparo.
+- **Push para branch não protegida** (fora de `PUSH_GATE_BRANCHES`, padrão `main,master`): o hook não age, e o agente não roda `check` nem `prepare`. O portão protege a branch principal; na PR, quem cobra é o CI do projeto, quando existe. Se o usuário pedir o preparo, é o modo Preparo. Com `*` na lista, toda branch é protegida e vale o modo Push/merge.
 - **Commit sem push:** não dispare esta skill.
 
 ## Antes de tudo

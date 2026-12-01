@@ -134,9 +134,11 @@ for d in "\$HOME"/.claude/plugins/cache/*/doctor-deploy/*; do
   if [ -z "\$best" ] || [ "\$cand" -nt "\$best" ]; then best=\$cand; fi
 done
 [ -n "\$best" ] && exec "\$best" "\$@"
-branches=",\${PUSH_GATE_BRANCHES:-main,master},"
+branches=\$(printf '%s' "\${PUSH_GATE_BRANCHES:-}" | tr -d ' \t')
+branches=",\${branches:-main,master},"
 while read -r _l _ls remote _rs; do
-  case "\$branches" in *",\${remote#refs/heads/},"*)
+  # Sem a skill, fecha: com \`*\` bloqueia qualquer ref, inclusive tag.
+  case "\$branches" in *",\${remote#refs/heads/},"*|*",*,"*)
     echo "[doctor-deploy] skill não encontrada (DOCTOR_DEPLOY_HOME, ~/.agents/skills/doctor-deploy ou plugin); push para \$remote bloqueado" >&2
     exit 1 ;;
   esac
