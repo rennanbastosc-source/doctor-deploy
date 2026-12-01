@@ -35,6 +35,8 @@ fi
 if [ -z "$protected" ]; then
   protected=$cfg_branches
 fi
+# Espaço e tab não existem em nome de ref: "main, *" vale como "main,*".
+protected=$(printf '%s' "$protected" | tr -d ' \t')
 protected=${protected:-main,master}
 zero=0000000000000000000000000000000000000000
 fail=0
@@ -48,6 +50,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   branch=${remote_ref#refs/heads/}
   case ",$protected," in
     *",$branch,"*) ;;
+    # `*` não é nome de ref válido no git: cobra toda branch, mas não tag.
+    *",*,"*) [ "$branch" != "$remote_ref" ] || continue ;;
     *) continue ;;
   esac
   # stdin fechado: o quality não pode engolir as linhas dos próximos refs.

@@ -2,6 +2,8 @@
 
 ## Não lançado
 
+- `*` em `protected_branches` / `PUSH_GATE_BRANCHES` faz o `pre-push` cobrar o recibo no push de qualquer branch, inclusive a da PR (#47). Deleção e tag seguem puladas; sem a skill, o shim bloqueia qualquer ref.
+
 ## 0.0.4 — 2026-12-01
 
 Controle de divergência entre o CI e o quality: o portão não deixa o quality ficar para trás do CI nem dar verde por cobertura que falta (#46).

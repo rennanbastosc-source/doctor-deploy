@@ -59,6 +59,9 @@ if printf 'refs/heads/main %s refs/heads/main %s\n' "$ZERO" "$ZERO" | HOME="$FHO
   echo "shim sem skill deixou passar push para a main" >&2; exit 1
 fi
 printf 'refs/heads/feat %s refs/heads/feat %s\n' "$ZERO" "$ZERO" | HOME="$FHOME" "$WORK/shim" 2>/dev/null
+if printf 'refs/heads/feat %s refs/heads/feat %s\n' "$ZERO" "$ZERO" | PUSH_GATE_BRANCHES='main, *' HOME="$FHOME" "$WORK/shim" 2>/dev/null; then
+  echo "shim sem skill e com 'main, *' deixou passar push de branch de PR" >&2; exit 1
+fi
 
 mkdir -p src
 export DD_STAMP="$WORK/stamp"
@@ -705,6 +708,29 @@ if printf '%s %s %s %s\n%s %s %s %s\n' \
   refs/heads/rel "$OLD" refs/heads/rel "$ZERO" | PUSH_GATE_BRANCHES=main,rel "$SKILL/pre-push.sh" 2>/dev/null; then
   echo "quality que lê stdin engoliu o segundo ref do push" >&2
   exit 1
+fi
+
+# `*` cobra push de qualquer branch; deleção e tag seguem puladas (#47)
+newrepo allrepo
+mkdir -p scripts
+printf '#!/bin/sh\nexit 1\n' > scripts/quality.sh
+git add -A && git commit -qm a
+H=$(git rev-parse HEAD)
+printf 'refs/heads/feat/x %s refs/heads/feat/x %s\n' "$H" "$ZERO" | "$SKILL/pre-push.sh" 2>/dev/null \
+  || { echo "pre-push sem * cobrou branch não protegida" >&2; exit 1; }
+if printf 'refs/heads/feat/x %s refs/heads/feat/x %s\n' "$H" "$ZERO" | PUSH_GATE_BRANCHES='*' "$SKILL/pre-push.sh" 2>/dev/null; then
+  echo "pre-push com * não cobrou o push da branch de PR" >&2; exit 1
+fi
+if printf 'refs/heads/feat/x %s refs/heads/feat/x %s\n' "$H" "$ZERO" | PUSH_GATE_BRANCHES=' main ,	* ' "$SKILL/pre-push.sh" 2>/dev/null; then
+  echo "pre-push não reconheceu * com espaço e tab na lista" >&2; exit 1
+fi
+printf '(delete) %s refs/heads/feat/x %s\nrefs/tags/v1 %s refs/tags/v1 %s\n' "$ZERO" "$H" "$H" "$ZERO" \
+  | PUSH_GATE_BRANCHES='*' "$SKILL/pre-push.sh" 2>/dev/null \
+  || { echo "pre-push com * cobrou deleção ou tag" >&2; exit 1; }
+printf '[gate]\nprotected_branches = ["*"]\n' >> .doctor-deploy.toml && git commit -qam toml
+H=$(git rev-parse HEAD)
+if printf 'refs/heads/feat/x %s refs/heads/feat/x %s\n' "$H" "$ZERO" | "$SKILL/pre-push.sh" 2>/dev/null; then
+  echo "pre-push ignorou protected_branches = [\"*\"] do .doctor-deploy.toml" >&2; exit 1
 fi
 
 # added_lines_map em lote (inclusive arquivo com espaço) e audit de uv.lock via pip-audit falso

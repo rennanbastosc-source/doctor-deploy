@@ -175,7 +175,7 @@ ignore = ["src/components/icons/**"]
 "deploy.yml/release" = "excluído@0d1e2f3a4b5c: precisa do token de deploy"
 ```
 
-O campo `project` é obrigatório; as seções `[plugin]`, `[gate]`, `[limits]`, `[patterns]`, `[integration]` e `[ci.jobs]` são opcionais (`disable_layers` registra a camada como `skip` explícito no recibo). Chaves desconhecidas ou arquivo ausente/inválido falham alto.
+O campo `project` é obrigatório; as seções `[plugin]`, `[gate]`, `[limits]`, `[patterns]`, `[integration]` e `[ci.jobs]` são opcionais (`disable_layers` registra a camada como `skip` explícito no recibo). `protected_branches = ["*"]` (ou `PUSH_GATE_BRANCHES='*'`) faz o hook cobrar o recibo no push de qualquer branch, não só da principal: sem GitHub Actions, é o que garante recibo no head da PR. Deleção e tag continuam fora. O primeiro push de um SHA sem recibo roda o portão, e push de branch que não é o HEAD recusa até ter recibo. Chaves desconhecidas ou arquivo ausente/inválido falham alto.
 
 ## 7. AGENTS.md
 
