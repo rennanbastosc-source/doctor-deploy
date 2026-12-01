@@ -2,6 +2,10 @@
 
 ## Não lançado
 
+## 0.0.4 — 2026-12-01
+
+Controle de divergência entre o CI e o quality: o portão não deixa o quality ficar para trás do CI nem dar verde por cobertura que falta (#46).
+
 - Correção: o portão roda o quality por `sh -c`. Antes, `quality = "a && b"` no toml executava só `a`, com `&&` e `b` como argumentos, e o recibo saía verde. Caminho no comando usa `/`: `\` some no `sh -c`.
 - Espelho local do CI: `preflight` e `discover` detectam script `ci`/`ci:local`, alvo `make ci` ou `scripts/ci-local.*` que o `quality` não chama e avisam (gap no `discover --json`, campos `quality.ciMirror` e `quality.ciMirrorOutsideQuality`). Vale também com `quality` declarado no toml, e uma variante que roda o mesmo arquivo (`ci:local:fast`) conta como chamada. Antes, o portão rodava só o `quality` e os gates extras do espelho (infra, merge com a base) ficavam de fora sem aviso.
 - Protocolo de skip do quality: o portão exporta `DOCTOR_DEPLOY_SKIP_FILE`. Cada linha `nome: motivo` que o quality grava ali entra no recibo como `quality:<nome>` em `skipped` e sai nos avisos do `prepare` e do `ci`. Passo pulado por falta de ferramenta (Docker, bash) deixa de virar verde calado.
