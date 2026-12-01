@@ -15,6 +15,8 @@ PYTHON=python3
 export PYTHONUTF8=1
 
 die() { echo "[doctor-deploy] $*" >&2; exit 1; }
+# Só o run_quality define: um valor herdado do ambiente não pode virar skip deste portão.
+unset DOCTOR_DEPLOY_SKIP_FILE
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "não é um repositório git"
 
@@ -22,7 +24,7 @@ cmd=${1:-}
 shift || true
 
 case "$cmd" in
-  preflight|install-hook|cc|integration|prepare|ci|check|hook-one)
+  preflight|install-hook|cc|integration|prepare|ci|ci-ack|check|hook-one)
     command -v "$PYTHON" >/dev/null 2>&1 || die "python ausente"
     if [ "${DD_PLUGIN_FORWARDED:-0}" != 1 ]; then
       # config-plugin-root valida .doctor-deploy.toml e resolve [plugin] root numa única chamada.
@@ -40,6 +42,25 @@ esac
 
 tree_clean() {
   [ -z "$(git status --porcelain)" ]
+}
+
+# Avisos das camadas em linhas legíveis (stderr). Com "ci", fecha com puladas e GATE GREEN/RED; no prepare o die fecha.
+# Nunca falha: saída que não é JSON (camadas quebraram) sai crua, e quem chama decide pelo status das camadas.
+show_layers() {
+  "$PYTHON" -c '
+import json, sys
+try:
+    p = json.loads(sys.argv[1])
+except ValueError:
+    print("[doctor-deploy] camadas sem JSON válido: " + (sys.argv[1].strip()[:2000] or "(saída vazia)"), file=sys.stderr)
+    sys.exit(0)
+for w in p.get("warnings") or []:
+    print(f"[doctor-deploy] {w}", file=sys.stderr)
+if sys.argv[2] == "ci":
+    if p.get("skipped"):
+        print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
+    print("[doctor-deploy] GATE " + ("RED: " + ", ".join(p["red"]) if p.get("red") else "GREEN"), file=sys.stderr)
+' "$1" "$2" || true
 }
 
 # Imprime o comando do entrypoint de quality da raiz, ou nada. Não roda.
@@ -136,8 +157,14 @@ run_quality() {
   q=$(quality_entry)
   if [ -n "$q" ]; then
     echo "[doctor-deploy] quality: $q" >&2
-    # Sem aspas de propósito: o comando é "gerenciador run quality", "sh scripts/quality.sh" etc.
-    $q
+    # Protocolo de skip: o quality anota "nome: motivo" por linha no arquivo e o recibo registra quality:<nome>.
+    # --absolute-git-dir dá C:/... no Windows: caminho que sh, Node e Python abrem igual.
+    DOCTOR_DEPLOY_SKIP_FILE=$(git rev-parse --absolute-git-dir)/doctor-deploy/quality-skips
+    export DOCTOR_DEPLOY_SKIP_FILE
+    mkdir -p "$(dirname "$DOCTOR_DEPLOY_SKIP_FILE")"
+    : > "$DOCTOR_DEPLOY_SKIP_FILE"
+    # Por um shell: `quality = "a && b"` no toml roda os dois. Sem isso, `$q` passava "&&" como argumento do primeiro e o recibo saía verde.
+    sh -c "$q"
     return $?
   fi
   echo "[doctor-deploy] nenhum entrypoint (npm/pnpm/bun/yarn quality, make quality, scripts/quality.sh, scripts/quality.py) — quality pulado" >&2
@@ -189,6 +216,21 @@ case "$cmd" in
     command -v "$PYTHON" >/dev/null 2>&1 || die "python ausente"
     "$PYTHON" "$PY" init "$@"
     ;;
+  ci-ack)
+    # Grava em [ci.jobs] a revisão de um job do CI depois de conferir que o quality o cobre (SETUP.md §0).
+    cd "$(git rev-parse --show-toplevel)"
+    "$PYTHON" "$PY" ci-ack "$@"
+    ;;
+  scaffold-quality)
+    # Setup: gera scripts/quality.sh quando o projeto não tem entrypoint de quality.
+    cd "$(git rev-parse --show-toplevel)"
+    command -v "$PYTHON" >/dev/null 2>&1 || die "python ausente"
+    q=$(quality_entry)
+    case " $* " in *" --force "*) ;; *)
+      [ -z "$q" ] || die "o projeto já tem quality ($q); não gero outro (--force para gerar mesmo assim)" ;;
+    esac
+    "$PYTHON" "$PY" scaffold-quality "$@"
+    ;;
   preflight)
     # Confere o repo atual sem rodar nada. Só a falta de quality reprova; o resto vira skip no portão.
     cd "$(git rev-parse --show-toplevel)"
@@ -225,7 +267,7 @@ case "$cmd" in
     else
       echo "[doctor-deploy] aviso: o pre-push é do projeto e não delega à skill; ele não consulta o recibo" >&2
     fi
-    "$PYTHON" "$PY" preflight
+    "$PYTHON" "$PY" preflight --quality "$q"
     exit "$red"
     ;;
   install-hook)
@@ -263,10 +305,10 @@ case "$cmd" in
       die "GATE RED: sem entrypoint de quality. Crie um, ou libere este clone: git config doctor-deploy.allowNoQuality true"
     fi
     set +e
-    layers_json=$("$PYTHON" "$PY" layers --started "$started")
+    layers_json=$("$PYTHON" "$PY" layers --started "$started" --quality-skips "${DOCTOR_DEPLOY_SKIP_FILE:-}")
     lstatus=$?
     set -e
-    printf '%s\n' "$layers_json"
+    show_layers "$layers_json" prepare
     if [ "$lstatus" -ne 0 ]; then
       die "GATE RED nas camadas do diff"
     fi
@@ -335,27 +377,16 @@ case "$cmd" in
     fi
     set +e
     if [ -n "$ci_base" ]; then
-      layers_json=$("$PYTHON" "$PY" layers --started "$started" --base "$ci_base")
+      layers_json=$("$PYTHON" "$PY" layers --started "$started" --base "$ci_base" --quality-skips "${DOCTOR_DEPLOY_SKIP_FILE:-}")
     else
-      layers_json=$("$PYTHON" "$PY" layers --started "$started")
+      layers_json=$("$PYTHON" "$PY" layers --started "$started" --quality-skips "${DOCTOR_DEPLOY_SKIP_FILE:-}")
     fi
     lstatus=$?
     set -e
     if [ "$ci_json" -eq 1 ]; then
       printf '%s\n' "$layers_json"
     fi
-    "$PYTHON" -c '
-import json, sys
-p = json.loads(sys.argv[1])
-for w in p.get("warnings") or []:
-    print(f"[doctor-deploy] {w}", file=sys.stderr)
-if p.get("skipped"):
-    print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
-if p.get("red"):
-    print("[doctor-deploy] GATE RED: " + ", ".join(p["red"]), file=sys.stderr)
-else:
-    print("[doctor-deploy] GATE GREEN", file=sys.stderr)
-' "$layers_json"
+    show_layers "$layers_json" ci
     exit "$lstatus"
     ;;
   hook-one)
@@ -372,6 +403,6 @@ else:
     "$0" prepare
     ;;
   *)
-    die "uso: init [--force] [--project <nome>] [--plugin-root <dir>] | discover [--json] | preflight | cc | integration | prepare | ci [--base <ref>] [--no-quality] [--json] | check <sha> | hook-one <sha> | print-skipped | tree-clean | install-hook | needs-consent | consent <tool> <yes|no>"
+    die "uso: init [--force] [--project <nome>] [--plugin-root <dir>] | scaffold-quality [--force] | ci-ack [<job>...|--all|--exclude <job> <motivo>] | discover [--json] | preflight | cc | integration | prepare | ci [--base <ref>] [--no-quality] [--json] | check <sha> | hook-one <sha> | print-skipped | tree-clean | install-hook | needs-consent | consent <tool> <yes|no>"
     ;;
 esac
