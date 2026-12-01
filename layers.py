@@ -1798,25 +1798,29 @@ def _circleci_context(top, block):
     return extra
 
 
+def _gitlab_extends(block, top):
+    """`extends: .tpl` entra no hash, inclusive template que estende outro: mudar o template muda o job."""
+    full, pending, seen = list(block), [block], set()
+    while pending:
+        refs = " ".join(l for l in pending.pop() if l.strip().startswith(("extends:", "- .")))
+        for tpl in re.findall(r"\.[\w.-]+", refs):
+            if tpl in top and tpl not in seen:
+                seen.add(tpl)
+                full += [f"@extends {tpl}", *top[tpl]]
+                pending.append(top[tpl])
+    return full
+
+
+def _gitlab_jobs(path, text, read):
+    top = _gitlab_top(text, read, {path})
+    ctx = _context(top, GITLAB_CONTEXT)
+    return {name: _gitlab_extends(block, top) + ctx for name, block in top.items()
+            if name not in GITLAB_RESERVED and not name.startswith(".")}
+
+
 def _ci_file_jobs(path, text, read):
     if path == ".gitlab-ci.yml":
-        top = _gitlab_top(text, read, {path})
-        ctx = _context(top, GITLAB_CONTEXT)
-        jobs = {}
-        for name, block in top.items():
-            if name in GITLAB_RESERVED or name.startswith("."):
-                continue
-            # `extends: .tpl` entra no hash, inclusive template que estende outro: mudar o template muda o job.
-            full, pending, seen = list(block), [block], set()
-            while pending:
-                refs = " ".join(l for l in pending.pop() if l.strip().startswith(("extends:", "- .")))
-                for tpl in re.findall(r"\.[\w.-]+", refs):
-                    if tpl in top and tpl not in seen:
-                        seen.add(tpl)
-                        full += [f"@extends {tpl}", *top[tpl]]
-                        pending.append(top[tpl])
-            jobs[name] = full + ctx
-        return jobs
+        return _gitlab_jobs(path, text, read)
     lines = text.splitlines()
     top, anchors = _yaml_children(lines), _yaml_anchors(lines)
     if path.startswith(".github/workflows/") and _gh_triggers(top) == {"workflow_call"}:
@@ -1919,22 +1923,29 @@ INTERPRETERS = {"bash", "sh", "zsh", "dash", "node", "python", "python3", "ruby"
 SETUP_ACTION = re.compile(r"^[\w.-]+/(?:checkout|cache|(?:upload|download)-artifact|setup(?:-[\w.-]+)?|[\w.-]+-setup|action-setup)(?:@|$)")
 
 
+PM_VERBS = {"run", "exec", "x", "dlx", "run-script"}
+
+
+def _runner_target(toks):
+    """`pnpm -C web run lint` -> lint: pula flags (e o valor das que levam um), verbos do runner, `@escopo` e números."""
+    rest, skip = [], False
+    for t in toks[1:]:
+        if skip or t.startswith("-"):
+            skip = not skip and t in PM_VALUE_FLAGS  # `-C web`: o valor da flag não é a ferramenta
+        elif not (t.startswith("@") or t.isdigit() or t in PM_VERBS):
+            rest.append(t)
+    if len(rest) > 2 and rest[0] == "workspace":  # `yarn workspace web lint`
+        rest = rest[2:]
+    return rest[0] if rest else toks[0]
+
+
 def _step_tool(cmd):
     """Ferramenta que a linha roda: `pnpm --filter x lint` -> lint, `bundle exec rubocop` -> rubocop."""
     toks = [t for t in re.split(r"\s+", cmd.strip()) if t]
     while toks and re.match(r"^[A-Z_][A-Z0-9_]*=", toks[0]):
         toks.pop(0)
     if len(toks) > 1 and toks[0] in PM_RUNNERS:
-        rest, skip = [], False
-        for t in toks[1:]:
-            if skip or t.startswith("-"):
-                skip = not skip and t in PM_VALUE_FLAGS  # `-C web`: o valor da flag não é a ferramenta
-                continue
-            if not t.startswith("@") and not t.isdigit() and t not in {"run", "exec", "x", "dlx", "run-script"}:
-                rest.append(t)
-        if len(rest) > 2 and rest[0] == "workspace":  # `yarn workspace web lint`
-            rest = rest[2:]
-        return rest[0] if rest else toks[0]
+        return _runner_target(toks)
     toks = [t for t in toks if not t.startswith("-") and not t.startswith("@")]
     if len(toks) > 1 and toks[0] in INTERPRETERS and toks[1][:1] not in "'\"":
         toks = toks[1:]  # `bash scripts/x.sh` -> o script, que é o que o quality precisa rodar
@@ -2012,30 +2023,40 @@ def _base_quality_cmd(base):
     return ""
 
 
+def _pkg_quality(pkg):
+    q = ((pkg.get("scripts") or {}).get("quality")) if isinstance(pkg, dict) else None
+    return q if isinstance(q, str) else None
+
+
+def _removed_pkg_steps(repo, base):
+    try:
+        old_q = _pkg_quality(json.loads(blob(base, "package.json") or "{}"))
+    except ValueError:
+        return []
+    if old_q is None:
+        return []
+    new_steps = _quality_steps(_pkg_quality(load_json(repo / "package.json") or {}) or "")
+    return [("scripts.quality do package.json", s) for s in _quality_steps(old_q) if s not in new_steps]
+
+
+def _removed_script_steps(base, rel):
+    diff = git("diff", "-U0", base, "HEAD", "--", rel, check=False).stdout.splitlines()
+    minus = [l[1:].strip() for l in diff if l.startswith("-") and not l.startswith("---")]
+    plus = {l[1:].strip() for l in diff if l.startswith("+") and not l.startswith("+++")}
+    return [(rel, s) for s in minus if s and not s.startswith(("#", "//")) and s not in plus]
+
+
 def quality_shrink_warning(repo, base, cfg, warnings):
     """Direção inversa da divergência: passo que sai do quality enquanto o CI pode continuar cobrando. Só avisa."""
     if not base:
         return
-    removed = []
     old_cmd, new_cmd = _base_quality_cmd(base), cfg.get("quality") or ""
-    removed += [(f"[gate] quality do {CONFIG_FILE}", s) for s in _quality_steps(old_cmd) if s not in _quality_steps(new_cmd)]
+    removed = [(f"[gate] quality do {CONFIG_FILE}", s) for s in _quality_steps(old_cmd) if s not in _quality_steps(new_cmd)]
     if not old_cmd and not new_cmd:
-        try:
-            old_pkg = json.loads(blob(base, "package.json") or "{}")
-        except ValueError:
-            old_pkg = {}
-        old_q = (old_pkg.get("scripts") or {}).get("quality") if isinstance(old_pkg, dict) else None
-        new_q = ((load_json(repo / "package.json") or {}).get("scripts") or {}).get("quality")
-        if isinstance(old_q, str):
-            new_steps = _quality_steps(new_q if isinstance(new_q, str) else "")
-            removed += [("scripts.quality do package.json", s) for s in _quality_steps(old_q) if s not in new_steps]
-    for rel in quality_script_files(repo, cfg):
-        if not rel.endswith((".sh", ".ps1")):
-            continue  # runner em .mjs/.py é código, não lista de passos: refatoração viraria "passo removido"
-        diff = git("diff", "-U0", base, "HEAD", "--", rel, check=False).stdout.splitlines()
-        minus = [l[1:].strip() for l in diff if l.startswith("-") and not l.startswith("---")]
-        plus = {l[1:].strip() for l in diff if l.startswith("+") and not l.startswith("+++")}
-        removed += [(rel, s) for s in minus if s and not s.startswith(("#", "//")) and s not in plus]
+        removed += _removed_pkg_steps(repo, base)
+    # runner em .mjs/.py é código, não lista de passos: refatoração viraria "passo removido"
+    for rel in (r for r in quality_script_files(repo, cfg) if r.endswith((".sh", ".ps1"))):
+        removed += _removed_script_steps(base, rel)
     for where, step in removed[:10]:
         warnings.append(f"quality: passo removido de {where}: `{step}`; confira se algum job do CI ainda o cobra")
     if len(removed) > 10:
@@ -2069,44 +2090,63 @@ def ci_layer(repo, base, warnings, cfg=None):
     if not head and not before and not unsupported:
         return "green"
     decl = _committed_ci_jobs(repo, cfg, warnings)
-    # Declaração órfã com o mesmo hash de um job sem revisão = provável rename de workflow ou job.
-    orphans = {ci_decl(v)[0]: j for j, v in decl.items() if j not in head and ci_decl(v)[0]}
+    orphans = _ci_orphans(decl, head)
     where = quality_where(repo, cfg)
     red, drift = False, []
     for jid, lines in sorted(head.items()):
         now, old = job_hash(lines), before.get(jid)
-        value = decl.get(jid)
-        rev_hash, reason = ci_decl(value)
+        rev_hash, reason = ci_decl(decl.get(jid))
         if rev_hash == now:
             continue  # revisado, ou exclusão em dia
         if old is not None and job_hash(old) == now:
             drift.append(jid)  # mudou fora deste diff (CI pela UI, merge sem ci-ack): não é deste autor, mas fica no recibo
             continue
         red = True
-        if value is None:
-            warnings.append(f"ci: job {jid} {'novo' if old is None else 'mudou'} sem declaração em [ci.jobs] do {CONFIG_FILE}")
-        elif reason is not None:
-            warnings.append(f"ci: job {jid} mudou desde a exclusão ({reason}); confira se a mudança ainda cabe nela")
-        else:
-            warnings.append(f"ci: job {jid} mudou desde a revisão do quality")
-        renamed = orphans.get(now)
-        if renamed:
-            old_reason = ci_decl(decl[renamed])[1]
-            cmd = f"gate.sh ci-ack --exclude {jid} \"{old_reason}\"" if old_reason else f"gate.sh ci-ack {jid}"
-            warnings.append(f"ci: {jid}: mesmo conteúdo de {renamed}, já revisado (renomeado?): `{cmd}`")
+        warnings.append(_ci_red_reason(jid, old, decl.get(jid), reason))
+        if orphans.get(now):
+            warnings.append(_ci_rename_hint(jid, orphans[now], decl))
             continue
-        _, hints = ci_job_hints(repo, cfg, _reviewed_old(before, jid, rev_hash), lines)
-        warnings += [f"ci: {jid}: {h}" for h in hints[:10]]
-        if len(hints) > 10:
-            warnings.append(f"ci: {jid}: mais {len(hints) - 10} dica(s) (gate.sh ci-ack {jid} lista tudo)")
-        if reason is not None:
-            warnings.append(f"ci: {jid}: se continua fora, `gate.sh ci-ack --exclude {jid} \"<motivo>\"`; se passou a ser coberto, ajuste o {where} e rode `gate.sh ci-ack {jid}`")
-        else:
-            warnings.append(f"ci: {jid}: cubra no {where} e rode `gate.sh ci-ack {jid}`, ou `gate.sh ci-ack --exclude {jid} \"<motivo>\"`")
+        warnings += _ci_fix_hints(repo, cfg, jid, lines, _reviewed_old(before, jid, rev_hash), reason, where)
+    return _ci_layer_result(warnings, red, drift, unsupported, sorted(set(decl) - set(head)))
+
+
+def _ci_orphans(decl, head):
+    """{hash: id} das declarações sem job: um job sem revisão com esse hash é provável rename de workflow ou job."""
+    return {ci_decl(v)[0]: j for j, v in decl.items() if j not in head and ci_decl(v)[0]}
+
+
+def _ci_red_reason(jid, old, value, reason):
+    if value is None:
+        return f"ci: job {jid} {'novo' if old is None else 'mudou'} sem declaração em [ci.jobs] do {CONFIG_FILE}"
+    if reason is not None:
+        return f"ci: job {jid} mudou desde a exclusão ({reason}); confira se a mudança ainda cabe nela"
+    return f"ci: job {jid} mudou desde a revisão do quality"
+
+
+def _ci_rename_hint(jid, renamed, decl):
+    old_reason = ci_decl(decl[renamed])[1]
+    cmd = f"gate.sh ci-ack --exclude {jid} \"{old_reason}\"" if old_reason else f"gate.sh ci-ack {jid}"
+    return f"ci: {jid}: mesmo conteúdo de {renamed}, já revisado (renomeado?): `{cmd}`"
+
+
+def _ci_fix_hints(repo, cfg, jid, lines, old, reason, where):
+    """Dicas do que o quality não parece rodar e o comando para resolver o vermelho do job."""
+    _, hints = ci_job_hints(repo, cfg, old, lines)
+    out = [f"ci: {jid}: {h}" for h in hints[:10]]
+    if len(hints) > 10:
+        out.append(f"ci: {jid}: mais {len(hints) - 10} dica(s) (gate.sh ci-ack {jid} lista tudo)")
+    if reason is not None:
+        out.append(f"ci: {jid}: se continua fora, `gate.sh ci-ack --exclude {jid} \"<motivo>\"`; se passou a ser coberto, ajuste o {where} e rode `gate.sh ci-ack {jid}`")
+    else:
+        out.append(f"ci: {jid}: cubra no {where} e rode `gate.sh ci-ack {jid}`, ou `gate.sh ci-ack --exclude {jid} \"<motivo>\"`")
+    return out
+
+
+def _ci_layer_result(warnings, red, drift, unsupported, orphan_ids):
     if drift:
         warnings.append(f"ci: {len(drift)} job(s) sem revisão em dia, mudados fora deste diff: {', '.join(drift)}. "
                         f"Camada pulada até conferir cada um e rodar gate.sh ci-ack")
-    for jid in sorted(set(decl) - set(head)):
+    for jid in orphan_ids:
         warnings.append(f"ci: [ci.jobs] declara {jid}, que não existe mais no CI (gate.sh ci-ack limpa)")
     if red:
         return "red"
@@ -2130,6 +2170,22 @@ def read_quality_skips(path):
         if name and not line.lstrip().startswith("#"):
             out.setdefault(name, reason.strip())
     return list(out.items())
+
+
+def _run_layers(steps, disabled, warnings):
+    layers = {}
+    for name, step in steps.items():
+        if name in disabled:
+            warnings.append(f"{name}: desativada em {CONFIG_FILE}")
+            layers[name] = "skip"
+            continue
+        # Erro inesperado numa camada é vermelho com nome e motivo, sem derrubar as outras nem o JSON.
+        try:
+            layers[name] = step()
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"{name}: erro inesperado ({type(exc).__name__}: {exc})")
+            layers[name] = "red"
+    return layers
 
 
 def cmd_layers(started, base_ref=None, skips_file=""):
@@ -2156,18 +2212,7 @@ def cmd_layers(started, base_ref=None, skips_file=""):
         "audit": lambda: audit_layer(base, warnings, repo, cfg),
         "mutation": lambda: mutation_layer(repo, base, warnings, cfg),
     }
-    layers = {}
-    for name, step in steps.items():
-        if name in disabled:
-            warnings.append(f"{name}: desativada em {CONFIG_FILE}")
-            layers[name] = "skip"
-            continue
-        # Erro inesperado numa camada é vermelho com nome e motivo, sem derrubar as outras nem o JSON.
-        try:
-            layers[name] = step()
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"{name}: erro inesperado ({type(exc).__name__}: {exc})")
-            layers[name] = "red"
+    layers = _run_layers(steps, disabled, warnings)
     red = [name for name, status in layers.items() if status == "red"]
     skipped = [f"quality:{name}" for name, _ in quality_skips]
     skipped += [name for name, status in layers.items() if status == "skip"]
@@ -2296,40 +2341,43 @@ def _toml_key(raw):
     return json.loads(raw) if raw.startswith('"') else raw.strip("'")
 
 
+def _rewrite_ci_section(lines, decl, row):
+    """Linhas com [ci.jobs] atualizado no lugar -> (linhas, onde inserir chave nova ou None sem seção, chaves gravadas)."""
+    out, in_sec, insert_at, done = [], False, None, set()
+    for line in lines:
+        head = _strip_toml_comment(line).strip()
+        if head.startswith("["):
+            in_sec = head.replace(" ", "") == "[ci.jobs]"
+            out.append(line)
+            insert_at = len(out) if in_sec else insert_at
+            continue
+        if not (in_sec and head and "=" in head):
+            out.append(line)
+            continue
+        key = _toml_key(_split_toml_kv(head)[0])
+        if key in decl and key not in done:  # chave que saiu do CI some
+            done.add(key)
+            out.append(row(key))
+            insert_at = len(out)
+    return out, insert_at, done
+
+
 def _write_ci_jobs(path, decl):
     """Atualiza [ci.jobs] no lugar: valor de chave existente muda na própria linha, chave sumida sai,
     chave nova entra no fim da seção. Comentário e ordem do usuário ficam."""
     raw = path.read_bytes()
     nl = "\r\n" if b"\r\n" in raw else "\n"
     row = lambda k: f"{json.dumps(k, ensure_ascii=False)} = {json.dumps(decl[k], ensure_ascii=False)}"  # noqa: E731
-    out, in_sec, insert_at, done = [], False, None, set()
-    for line in raw.decode("utf-8").splitlines():
-        head = _strip_toml_comment(line).strip()
-        if head.startswith("["):
-            in_sec = head.replace(" ", "") == "[ci.jobs]"
-            out.append(line)
-            if in_sec:
-                insert_at = len(out)
-            continue
-        if in_sec and head and "=" in head:
-            key = _toml_key(_split_toml_kv(head)[0])
-            if key in decl and key not in done:
-                done.add(key)
-                out.append(row(key))
-                insert_at = len(out)
-            continue  # chave que saiu do CI some
-        out.append(line)
+    out, insert_at, done = _rewrite_ci_section(raw.decode("utf-8").splitlines(), decl, row)
     if insert_at is None and "jobs" in (loads_toml(raw.decode("utf-8")).get("ci") or {}):
         raise SystemExit(f"[doctor-deploy] {path.name}: ci.jobs fora de uma seção [ci.jobs] (tabela inline ou chave pontuada); "
                          f"mova as declarações para uma seção [ci.jobs] e rode o ci-ack de novo")
     new = [row(k) for k in sorted(set(decl) - done)]
     if insert_at is not None:
         out[insert_at:insert_at] = new
-        text = "\n".join(out).rstrip("\n")
-    else:
-        text = "\n".join(out).rstrip("\n")
-        if new:
-            text += "\n\n" + CI_ACK_MARK + "\n[ci.jobs]\n" + "\n".join(new)
+    text = "\n".join(out).rstrip("\n")
+    if insert_at is None and new:
+        text += "\n\n" + CI_ACK_MARK + "\n[ci.jobs]\n" + "\n".join(new)
     text += "\n"
     _normalize_repo_config(loads_toml(text), path.name)  # valida antes de gravar
     with open(path, "w", encoding="utf-8", newline=nl) as fh:
@@ -2351,16 +2399,7 @@ def _ci_review(repo, cfg, jid, lines, before, decl):
     return hints
 
 
-def cmd_ci_ack(argv):
-    """Sem argumentos lista o estado dos jobs; com ids grava o hash revisado; --exclude grava a exclusão com motivo e hash;
-    --all carimba o que está pendente só se nenhum job pendente tiver dica (passo que o quality não parece rodar)."""
-    repo = root()
-    os.chdir(repo)
-    cfg = repo_config(repo)
-    path = find_config_path(repo)
-    decl = dict(cfg.get("ciJobs") or {})
-    jobs = ci_jobs_worktree(repo)
-    hashes = {jid: job_hash(lines) for jid, lines in jobs.items()}
+def _parse_ci_ack_args(argv):
     ids, excludes, ack_all, i = [], [], False, 0
     while i < len(argv):
         if argv[i] == "--all":
@@ -2373,28 +2412,29 @@ def cmd_ci_ack(argv):
         else:
             ids.append(argv[i])
         i += 1
-    if not (ids or excludes or ack_all):
-        for r in ci_job_status(repo, cfg):
-            print(f"{r['id']}\t{CI_STATE_LABEL[r['state']]}" + (f" ({r['reason']})" if r.get("reason") else ""))
-        for jid in sorted(set(decl) - set(hashes)):
-            print(f"{jid}\tdeclarado, mas não existe mais no CI")
-        return 0
-    unknown = [j for j in ids + [e[0] for e in excludes] if j not in hashes]
-    if unknown:
-        raise SystemExit(f"[doctor-deploy] job desconhecido: {', '.join(unknown)} (jobs: {', '.join(sorted(hashes)) or 'nenhum'})")
-    has_head = git("rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0  # repo sem commit, no setup
-    base = base_sha(cfg) if has_head else ""
-    before = ci_jobs_at(base) if base else {}
-    explicit = set(ids) | {e[0] for e in excludes}
-    if ack_all:
-        pending = [j for j in sorted(hashes) if j not in explicit and ci_decl(decl.get(j))[0] != hashes[j]]
-        blocked = [j for j in pending if _ci_review(repo, cfg, j, jobs[j], before, decl)]
-        if blocked:
-            raise SystemExit(f"[doctor-deploy] ci-ack --all recusado: {', '.join(blocked)} com passo que o quality não parece rodar. "
-                             f"Cubra no quality e rode gate.sh ci-ack <job> um a um, ou --exclude <job> \"<motivo>\"")
-        for jid in pending:
-            reason = ci_decl(decl.get(jid))[1]
-            decl[jid] = f"excluído@{hashes[jid]}: {reason}" if reason is not None else hashes[jid]
+    return ids, excludes, ack_all
+
+
+def _print_ci_status(repo, cfg, decl, hashes):
+    for r in ci_job_status(repo, cfg):
+        print(f"{r['id']}\t{CI_STATE_LABEL[r['state']]}" + (f" ({r['reason']})" if r.get("reason") else ""))
+    for jid in sorted(set(decl) - set(hashes)):
+        print(f"{jid}\tdeclarado, mas não existe mais no CI")
+
+
+def _ack_all_pending(repo, cfg, jobs, hashes, decl, before, explicit):
+    """Carimba os pendentes fora dos explícitos; recusa tudo se algum tiver dica. Exclusão segue exclusão, no hash novo."""
+    pending = [j for j in sorted(hashes) if j not in explicit and ci_decl(decl.get(j))[0] != hashes[j]]
+    blocked = [j for j in pending if _ci_review(repo, cfg, j, jobs[j], before, decl)]
+    if blocked:
+        raise SystemExit(f"[doctor-deploy] ci-ack --all recusado: {', '.join(blocked)} com passo que o quality não parece rodar. "
+                         f"Cubra no quality e rode gate.sh ci-ack <job> um a um, ou --exclude <job> \"<motivo>\"")
+    for jid in pending:
+        reason = ci_decl(decl.get(jid))[1]
+        decl[jid] = f"excluído@{hashes[jid]}: {reason}" if reason is not None else hashes[jid]
+
+
+def _ack_explicit(repo, cfg, jobs, hashes, decl, before, ids, excludes):
     for jid in ids:
         _ci_review(repo, cfg, jid, jobs[jid], before, decl)
         if ci_decl(decl.get(jid))[1] is not None:
@@ -2402,6 +2442,32 @@ def cmd_ci_ack(argv):
         decl[jid] = hashes[jid]
     for jid, reason in excludes:
         decl[jid] = f"excluído@{hashes[jid]}: {reason}"
+
+
+def cmd_ci_ack(argv):
+    """Sem argumentos lista o estado dos jobs; com ids grava o hash revisado; --exclude grava a exclusão com motivo e hash;
+    --all carimba o que está pendente só se nenhum job pendente tiver dica (passo que o quality não parece rodar)."""
+    repo = root()
+    os.chdir(repo)
+    cfg = repo_config(repo)
+    path = find_config_path(repo)
+    decl = dict(cfg.get("ciJobs") or {})
+    jobs = ci_jobs_worktree(repo)
+    hashes = {jid: job_hash(lines) for jid, lines in jobs.items()}
+    ids, excludes, ack_all = _parse_ci_ack_args(argv)
+    if not (ids or excludes or ack_all):
+        _print_ci_status(repo, cfg, decl, hashes)
+        return 0
+    explicit = [*ids, *(e[0] for e in excludes)]
+    unknown = [j for j in explicit if j not in hashes]
+    if unknown:
+        raise SystemExit(f"[doctor-deploy] job desconhecido: {', '.join(unknown)} (jobs: {', '.join(sorted(hashes)) or 'nenhum'})")
+    has_head = git("rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0  # repo sem commit, no setup
+    base = base_sha(cfg) if has_head else ""
+    before = ci_jobs_at(base) if base else {}
+    if ack_all:
+        _ack_all_pending(repo, cfg, jobs, hashes, decl, before, set(explicit))
+    _ack_explicit(repo, cfg, jobs, hashes, decl, before, ids, excludes)
     for jid in sorted(set(decl) - set(hashes)):
         del decl[jid]
         print(f"[doctor-deploy] removido de [ci.jobs]: {jid} (não existe mais no CI)", file=sys.stderr)
@@ -2474,6 +2540,15 @@ def extract_ci_commands(path):
     return extract_ci_command_lines(lines, jenkins=path.name == "Jenkinsfile")
 
 
+def _indented_block(lines, i, indent):
+    """Linhas (strip) a partir de i mais indentadas que indent, ou vazias -> (linhas, índice seguinte)."""
+    out = []
+    while i < len(lines) and not (lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= indent):
+        out.append(lines[i].strip())
+        i += 1
+    return out, i
+
+
 def extract_ci_command_lines(lines, jenkins=False):
     cmds, i = [], 0
     while i < len(lines):
@@ -2484,27 +2559,14 @@ def extract_ci_command_lines(lines, jenkins=False):
         if m_run:
             val = m_run.group(1).strip()
             if val in {"|", "|-", "|+", ">", ">-", ">+"}:
-                i += 1
-                while i < len(lines):
-                    nxt = lines[i]
-                    if nxt.strip() and (len(nxt) - len(nxt.lstrip())) <= indent:
-                        break
-                    if nxt.strip() and not nxt.strip().startswith("#"):
-                        cmds.append(nxt.strip())
-                    i += 1
+                block, i = _indented_block(lines, i + 1, indent)
+                cmds += [b for b in block if b and not b.startswith("#")]
                 continue
             elif val:
                 cmds.append(val.strip("'\""))
         elif re.match(r"^(?:before_script|script|after_script):\s*$", stripped):
-            i += 1
-            while i < len(lines):
-                nxt = lines[i]
-                if nxt.strip() and (len(nxt) - len(nxt.lstrip())) <= indent:
-                    break
-                m_item = re.match(r"^-\s+(.+)$", nxt.strip())
-                if m_item:
-                    cmds.append(m_item.group(1).strip("'\""))
-                i += 1
+            block, i = _indented_block(lines, i + 1, indent)
+            cmds += [m.group(1).strip("'\"") for m in (re.match(r"^-\s+(.+)$", b) for b in block) if m]
             continue
         elif jenkins:
             for m_sh in re.finditer(r"""\bsh\s+['"]([^'"]+)['"]""", stripped):
@@ -2650,20 +2712,18 @@ def suggest_quality(repo, stacks):
     return ""
 
 
+def _js_locked_install(repo, pm):
+    if pm in ("pnpm", "bun"):
+        return f"{pm} install --frozen-lockfile"
+    if pm == "yarn":
+        return "yarn install --immutable" if (repo / ".yarnrc.yml").is_file() else "yarn install --frozen-lockfile"
+    return "npm ci" if (repo / "package-lock.json").is_file() else ""
+
+
 def locked_install(repo, stacks):
     """Instalação travada por stack (SETUP.md §0.3): o portão do lock que o CI cobra na instalação."""
-    cmds = []
-    js = stacks.get("js")
-    if js:
-        pm = js["packageManager"]
-        if pm == "pnpm":
-            cmds.append("pnpm install --frozen-lockfile")
-        elif pm == "bun":
-            cmds.append("bun install --frozen-lockfile")
-        elif pm == "yarn":
-            cmds.append("yarn install --immutable" if (repo / ".yarnrc.yml").is_file() else "yarn install --frozen-lockfile")
-        elif (repo / "package-lock.json").is_file():
-            cmds.append("npm ci")
+    js_cmd = _js_locked_install(repo, stacks["js"]["packageManager"]) if stacks.get("js") else ""
+    cmds = [js_cmd] if js_cmd else []
     locks = (stacks.get("python") or {}).get("locks") or []
     if "uv.lock" in locks:
         cmds.append("uv lock --check")
@@ -2699,7 +2759,12 @@ def scaffold_quality_text(repo):
         "",
         *(active or ["echo 'quality vazio: preencha com os comandos do CI' >&2", "exit 1"]),
     ]
+    return "\n".join(lines + _scaffold_ci_comments(repo, active)) + "\n"
+
+
+def _scaffold_ci_comments(repo, active):
     # shortcut: comandos do CI saem comentados (linhas de um `run: |` perdem a estrutura ao serem extraídas).
+    lines = []
     for jid, block in sorted(ci_jobs_worktree(repo).items()):
         if "secrets." in "\n".join(block):
             lines += ["", f"# CI: job {jid} usa segredo: fica fora (gate.sh ci-ack --exclude {jid} \"<motivo>\")"]
@@ -2714,7 +2779,7 @@ def scaffold_quality_text(repo):
             if pending:
                 lines += ["", f"# CI: {ci['path']} — descomente o que roda sem segredo:"]
                 lines += [f"# {c}" for c in pending]
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def cmd_scaffold_quality(force=False):
