@@ -514,7 +514,8 @@ def base_sha(cfg=None, base_ref=None):
     cfg = repo_config() if cfg is None else cfg
     head = git("rev-parse", "HEAD").stdout.strip()
     if base_ref:
-        refs = [base_ref] if "/" in base_ref else [f"origin/{base_ref}", base_ref]
+        # Branch com barra (feat/x) existe só como origin/feat/x no checkout do CI.
+        refs = [base_ref, f"origin/{base_ref}"] if "/" in base_ref else [f"origin/{base_ref}", base_ref]
     else:
         refs = base_candidates(cfg)
     for ref in refs:
@@ -2193,6 +2194,9 @@ def cmd_layers(started, base_ref=None, skips_file=""):
     os.chdir(repo)
     cfg = repo_config(repo)
     base = base_sha(cfg, base_ref)
+    if base_ref and not base:
+        # Base pedida (--base ou GITHUB_BASE_REF) e não resolvida: em CI é configuração quebrada, não diff limpo.
+        raise SystemExit(f"[doctor-deploy] GATE RED: base {base_ref} não resolvida (nem origin/{base_ref}); as camadas do diff pulariam todas")
     disabled = {item for item in (cfg.get("disableLayers") or ()) if isinstance(item, str)}
     warnings = []
     quality_skips = read_quality_skips(skips_file)

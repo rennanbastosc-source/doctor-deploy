@@ -8,3 +8,4 @@ quality = "sh scripts/quality.sh"
 # Revisão por job do CI (gate.sh ci-ack): hash do bloco revisado, ou "excluído@<hash>: <motivo>".
 [ci.jobs]
 "ci.yml/self-check" = "6fe86f1e0641"
+"ci.yml/gate" = "78c6e4aecca0"

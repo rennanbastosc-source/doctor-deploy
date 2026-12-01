@@ -1046,6 +1046,15 @@ fi
 "$PYTHON" -c 'import json,sys
 p = json.load(open(sys.argv[1], encoding="utf-8"))
 assert p["layers"]["diff_cover"] == "green", p' "$WORK/ci.json"
+# base com barra que só existe no remoto (PR empilhada no checkout do Actions) resolve; base pedida e não resolvida é vermelho
+git update-ref refs/remotes/origin/feat/base HEAD~1
+"$GATE" ci --base feat/base --no-quality --json 2>/dev/null | "$PYTHON" -c 'import json,sys
+p = json.load(sys.stdin)
+assert p["base_sha"] and p["layers"]["diff_cover"] == "green", p' || { echo "ci não resolveu base com barra só no remoto (origin/feat/base)" >&2; exit 1; }
+if GITHUB_BASE_REF=sumiu/base "$GATE" ci --no-quality 2>"$WORK/ci-nobase.err" >/dev/null; then
+  echo "ci passou verde com GITHUB_BASE_REF não resolvida" >&2; exit 1
+fi
+grep -q "base sumiu/base não resolvida" "$WORK/ci-nobase.err" || { cat "$WORK/ci-nobase.err" >&2; exit 1; }
 [ ! -f "$(git rev-parse --git-dir)/doctor-deploy/receipt.json" ] || { echo "ci não deve gravar receipt.json" >&2; exit 1; }
 
 echo "self-check ok"

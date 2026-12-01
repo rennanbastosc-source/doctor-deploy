@@ -28,3 +28,18 @@ jobs:
       - run: pip install lizard
       - run: sh self-check.sh
 
+  # Camadas do diff (cc, tamanho, mocks, integração...). Job independente: não roda o quality,
+  # que é o self-check da matriz acima. Usa o portão da main, não o da PR: uma PR que afrouxa
+  # o portão não se avalia com a versão afrouxada (o self-check testa o portão novo).
+  gate:
+    name: gate (camadas do diff)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: rennanbastosc-source/doctor-deploy@main
+        with:
+          run-quality: "false"
+
