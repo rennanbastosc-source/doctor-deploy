@@ -505,6 +505,7 @@ printf '      - uses: ./.github/actions/lint\n' >> .github/workflows/ci.yml
 git add -A && git commit -qm "ci: action local" && git update-ref refs/remotes/origin/main HEAD
 printf '    - run: shellcheck x.sh\n      shell: bash\n' >> .github/actions/lint/action.yml && git add -A && git commit -qm "action local muda"
 cijob | grep -q 'job ci.yml/novo mudou desde a exclusão (lint só no CI)' && cijob | grep -q '"ci": "red"' || { echo "mudança na composite action local não deixou vermelho o job excluído que a usa" >&2; cijob >&2; exit 1; }
+"$GATE" discover --json | "$PYTHON" -c 'import json,sys; g=json.load(sys.stdin)["gaps"]; assert any("ci.yml/novo" in x for x in g), g' || { echo "discover omitiu job excluído que mudou" >&2; exit 1; }
 git reset -q --hard HEAD~1
 if "$GATE" ci-ack nao/existe >/dev/null 2>&1; then echo "ci-ack aceitou job inexistente" >&2; exit 1; fi
 printf '[ci.jobs]\n"ci.yml/t" = "qualquer"\n' > "$WORK/bad.toml" && cat .doctor-deploy.toml > "$WORK/ok.toml"
@@ -554,6 +555,16 @@ assert changed(gh, edit(gh, GH, "run: a}", "run: b}")) == ["ci.yml/f"], "flow"
 assert L._strip_yaml_comment("echo 'a # b' # c") == "echo 'a # b' "
 assert L._step_tool("bash ./scripts/x.sh --fast") == "scripts/x.sh" and L._step_tool("python -m pytest") == "pytest"
 assert L.SETUP_ACTION.match("actions/checkout@v4") and not L.SETUP_ACTION.match("golangci/golangci-lint-action@v6")
+# terceira revisão: aspa depois de `=`, subpasta de workflows, `spec:` e include de outro projeto no GitLab, flag com valor
+assert L._strip_yaml_comment("git log --format='%H # %s' # c") == "git log --format='%H # %s' "
+assert L._strip_yaml_comment("echo don't # c") == "echo don't "
+assert not L._is_ci_job_file(".github/workflows/sub/x.yml") and L._is_ci_job_file(".github/workflows/x.yaml")
+gl2 = {GL: "spec:\n  inputs:\n    env:\n---\ninclude:\n  - project: g/p\n    file:\n      - ci/x.yml\n  - local: ci/test.yml\nlint:\n  script: [x]\n",
+       "ci/x.yml": "fantasma:\n  script: [y]\n", "ci/test.yml": "e2e:\n  script: [z]\n"}
+assert sorted(H(gl2)) == ["gitlab-ci/e2e", "gitlab-ci/lint"], H(gl2)
+for cmd, tool in [("pnpm -C web lint", "lint"), ("npm -w api run test", "test"), ("yarn workspace web lint", "lint"),
+                  ("make -j 4 lint", "lint"), ("pnpm --filter=x lint", "lint"), ("pnpm --filter x lint", "lint"), ("bash -c 'x'", "bash")]:
+    assert L._step_tool(cmd) == tool, (cmd, L._step_tool(cmd))
 PY
 
 # revisão por job, segunda leva: mudança fora do diff vira skip no recibo, --all recusa com dica, comentário fica,
@@ -579,6 +590,13 @@ git mv .github/workflows/ci.yml .github/workflows/main.yml && git commit -qm "re
 cijob | grep -q 'main.yml/t: mesmo conteúdo de ci.yml/t' || { echo "rename de workflow sem a dica de ci-ack" >&2; cijob >&2; exit 1; }
 "$GATE" prepare > "$WORK/prep.out" 2>&1 || true
 grep -q '^\[doctor-deploy\] ci: job main.yml/t' "$WORK/prep.out" && ! grep -q '{"layers"' "$WORK/prep.out" || { echo "prepare não imprimiu os avisos legíveis" >&2; cat "$WORK/prep.out" >&2; exit 1; }
+"$GATE" ci-ack main.yml/t 2>/dev/null
+cijob | grep -q '"ci": "red"' && cijob | grep -q 'mudança sem commit' || { echo "ci-ack sem commit valeu contra os jobs do HEAD" >&2; cijob >&2; exit 1; }
+git checkout -q .doctor-deploy.toml
+cp .doctor-deploy.toml "$WORK/inl.toml" && sed '/^\[ci\.jobs\]/,$d' "$WORK/inl.toml" > .doctor-deploy.toml && printf '[ci]\njobs = {}\n' >> .doctor-deploy.toml
+cp .doctor-deploy.toml "$WORK/inl2.toml"
+"$GATE" ci-ack main.yml/t 2>&1 | grep -q 'fora de uma seção \[ci.jobs\]' && cmp -s .doctor-deploy.toml "$WORK/inl2.toml" || { echo "ci-ack com ci.jobs inline não recusou claro ou mexeu no toml" >&2; cat .doctor-deploy.toml >&2; exit 1; }
+git checkout -q .doctor-deploy.toml
 newrepo mjsrepo
 mkdir -p scripts && printf 'const a = 1;\nrun("lint");\n' > scripts/run.mjs && printf '[gate]\nquality = "node scripts/run.mjs"\n' >> .doctor-deploy.toml
 git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD

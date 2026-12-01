@@ -44,20 +44,23 @@ tree_clean() {
   [ -z "$(git status --porcelain)" ]
 }
 
-# Avisos das camadas em linhas legíveis (stderr). Com "ci", fecha com puladas e GATE GREEN/RED.
+# Avisos das camadas em linhas legíveis (stderr). Com "ci", fecha com puladas e GATE GREEN/RED; no prepare o die fecha.
+# Nunca falha: saída que não é JSON (camadas quebraram) sai crua, e quem chama decide pelo status das camadas.
 show_layers() {
   "$PYTHON" -c '
 import json, sys
-p = json.loads(sys.argv[1])
+try:
+    p = json.loads(sys.argv[1])
+except ValueError:
+    print("[doctor-deploy] camadas sem JSON válido: " + (sys.argv[1].strip()[:2000] or "(saída vazia)"), file=sys.stderr)
+    sys.exit(0)
 for w in p.get("warnings") or []:
     print(f"[doctor-deploy] {w}", file=sys.stderr)
-if sys.argv[2] == "ci" and p.get("skipped"):
-    print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
-if p.get("red"):
-    print("[doctor-deploy] GATE RED: " + ", ".join(p["red"]), file=sys.stderr)
-elif sys.argv[2] == "ci":
-    print("[doctor-deploy] GATE GREEN", file=sys.stderr)
-' "$1" "$2"
+if sys.argv[2] == "ci":
+    if p.get("skipped"):
+        print("[doctor-deploy] camadas puladas: " + ", ".join(p["skipped"]), file=sys.stderr)
+    print("[doctor-deploy] GATE " + ("RED: " + ", ".join(p["red"]) if p.get("red") else "GREEN"), file=sys.stderr)
+' "$1" "$2" || true
 }
 
 # Imprime o comando do entrypoint de quality da raiz, ou nada. Não roda.

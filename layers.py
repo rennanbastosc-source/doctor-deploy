@@ -1654,7 +1654,7 @@ def quality_script_files(repo, cfg):
 # --- Revisão por job do CI: cada job coberto guarda no toml o hash do bloco revisado. ---
 CI_JOB_PREFIXES = (".github/workflows/", ".circleci/", ".gitlab-ci.yml")
 UNSUPPORTED_CI = {"azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile"}
-GITLAB_RESERVED = {"default", "include", "stages", "variables", "workflow", "image", "services", "cache", "before_script", "after_script"}
+GITLAB_RESERVED = {"default", "include", "stages", "variables", "workflow", "image", "services", "cache", "before_script", "after_script", "spec"}
 # Contexto fora do bloco do job que muda o que ele roda: entra no hash de cada job do arquivo.
 GH_CONTEXT = ("env", "defaults")
 GITLAB_CONTEXT = ("default", "variables", "before_script", "after_script")
@@ -1664,13 +1664,14 @@ YAML_KEY = re.compile(r"""^(\s*)(["']?)([^\s"':#&*{\[-][^"':#]*?)\2\s*:(?:\s+(.*
 
 
 def _strip_yaml_comment(line):
-    """Corta ` # comentário` fora de aspas. Aspa só abre depois de espaço ou pontuação YAML (não em `don't`)."""
+    """Corta ` # comentário` fora de aspas. Aspa abre depois de qualquer não-letra (`--f='a # b'`, `"x`), não em `don't`.
+    Na dúvida o texto fica: comentário a mais no hash é vermelho falso; trecho a menos seria verde falso."""
     quote = ""
     for i, ch in enumerate(line):
         if quote:
             if ch == quote:
                 quote = ""
-        elif ch in "\"'" and (i == 0 or line[i - 1] in " \t:[{,-"):
+        elif ch in "\"'" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
             quote = ch
         elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
             return line[:i]
@@ -1737,13 +1738,23 @@ def _context(top, keys):
 
 
 def _gitlab_includes(block):
-    """Arquivos de `include:` locais (string, lista, `local:`). remote/template/project/component ficam de fora."""
+    """Arquivos de `include:` locais (string, lista, `local:`). Entrada com remote/template/project/component sai inteira,
+    inclusive a lista sob `file:` de um `project:`, que é caminho no outro repo."""
     # shortcut: include com curinga (`ci/*.yml`) não é lido; ler quando aparecer repo que use.
-    out = []
+    entries, ind0 = [], None
     for line in block:
-        if re.search(r"\b(?:remote|template|project|file|component)\s*:", line):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        out += [p.lstrip("/") for p in re.findall(r"""(?<![\w*])(/?[\w./-]*\w\.ya?ml)\b""", line)]
+        ind = len(line) - len(line.lstrip())
+        ind0 = ind if ind0 is None else ind0
+        if not entries or (ind == ind0 and re.match(r"\s*-(?:\s|$)", line)):
+            entries.append([])
+        entries[-1].append(_strip_yaml_comment(line))
+    out = []
+    for entry in entries:
+        text = "\n".join(entry)
+        if not re.search(r"\b(?:remote|template|project|component)\s*:", text):
+            out += [p.lstrip("/") for p in re.findall(r"""(?<![\w*])(/?[\w./-]*\w\.ya?ml)\b""", text)]
     return out
 
 
@@ -1860,8 +1871,8 @@ def job_hash(lines):
 
 
 def _is_ci_job_file(path):
-    if path.startswith(".github/workflows/"):
-        return path.endswith((".yml", ".yaml"))
+    if path.startswith(".github/workflows/"):  # o GitHub ignora subpastas de workflows/
+        return path.endswith((".yml", ".yaml")) and "/" not in path[len(".github/workflows/"):]
     return path in (".circleci/config.yml", ".gitlab-ci.yml")
 
 
@@ -1900,6 +1911,9 @@ def _reviewed_old(before, jid, rev_hash):
 
 
 PM_RUNNERS = {"npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "uv", "uvx", "poetry", "pipx", "bundle", "go", "cargo", "make", "deno"}
+# Flags dos runners que levam valor separado por espaço (`pnpm -C web lint`, `npm -w api test`, `cargo -p x clippy`).
+PM_VALUE_FLAGS = {"-C", "--dir", "--filter", "-F", "--prefix", "-w", "--workspace", "--cwd", "--directory", "--project",
+                  "-p", "--package", "--manifest-path", "-f", "--file", "--makefile", "--with", "--config"}
 INTERPRETERS = {"bash", "sh", "zsh", "dash", "node", "python", "python3", "ruby", "perl", "tsx", "ts-node", "pwsh", "powershell"}
 # Action de preparo do ambiente (checkout, setup-*, cache, artefato): não é checagem, não vira dica.
 SETUP_ACTION = re.compile(r"^[\w.-]+/(?:checkout|cache|(?:upload|download)-artifact|setup(?:-[\w.-]+)?|[\w.-]+-setup|action-setup)(?:@|$)")
@@ -1910,10 +1924,18 @@ def _step_tool(cmd):
     toks = [t for t in re.split(r"\s+", cmd.strip()) if t]
     while toks and re.match(r"^[A-Z_][A-Z0-9_]*=", toks[0]):
         toks.pop(0)
-    toks = [t for t in toks if not t.startswith("-") and not t.startswith("@")]
     if len(toks) > 1 and toks[0] in PM_RUNNERS:
-        rest = [t for t in toks[1:] if t not in {"run", "exec", "x", "dlx", "run-script"}]
+        rest, skip = [], False
+        for t in toks[1:]:
+            if skip or t.startswith("-"):
+                skip = not skip and t in PM_VALUE_FLAGS  # `-C web`: o valor da flag não é a ferramenta
+                continue
+            if not t.startswith("@") and not t.isdigit() and t not in {"run", "exec", "x", "dlx", "run-script"}:
+                rest.append(t)
+        if len(rest) > 2 and rest[0] == "workspace":  # `yarn workspace web lint`
+            rest = rest[2:]
         return rest[0] if rest else toks[0]
+    toks = [t for t in toks if not t.startswith("-") and not t.startswith("@")]
     if len(toks) > 1 and toks[0] in INTERPRETERS and toks[1][:1] not in "'\"":
         toks = toks[1:]  # `bash scripts/x.sh` -> o script, que é o que o quality precisa rodar
     tool = toks[0] if toks else ""
@@ -2020,6 +2042,21 @@ def quality_shrink_warning(repo, base, cfg, warnings):
         warnings.append(f"quality: mais {len(removed) - 10} passo(s) removido(s)")
 
 
+def _committed_ci_jobs(repo, cfg, warnings):
+    """[ci.jobs] do toml no HEAD: os jobs vêm do HEAD, então a revisão também (ci-ack sem commit não vale no `gate.sh ci`)."""
+    path = find_config_path(repo)
+    text = blob("HEAD", path.name) if path else None
+    jobs = {}
+    if text is not None:
+        try:
+            jobs = _normalize_repo_config(loads_toml(text), path.name).get("ciJobs") or {}
+        except (ValueError, SystemExit):
+            pass  # toml do HEAD inválido: nada revisado
+    if jobs != (cfg.get("ciJobs") or {}):
+        warnings.append(f"ci: [ci.jobs] do {CONFIG_FILE} tem mudança sem commit; vale a versão do HEAD (commite o ci-ack)")
+    return jobs
+
+
 def ci_layer(repo, base, warnings, cfg=None):
     """Vermelho: job do CI novo ou alterado no diff sem revisão gravada em [ci.jobs]. Hash exato, sem casar texto."""
     cfg = cfg or {}
@@ -2031,7 +2068,7 @@ def ci_layer(repo, base, warnings, cfg=None):
     head, before = ci_jobs_at("HEAD"), ci_jobs_at(base)
     if not head and not before and not unsupported:
         return "green"
-    decl = cfg.get("ciJobs") or {}
+    decl = _committed_ci_jobs(repo, cfg, warnings)
     # Declaração órfã com o mesmo hash de um job sem revisão = provável rename de workflow ou job.
     orphans = {ci_decl(v)[0]: j for j, v in decl.items() if j not in head and ci_decl(v)[0]}
     where = quality_where(repo, cfg)
@@ -2216,7 +2253,7 @@ def cmd_preflight(current_quality=""):
     for tool in needs_consent():
         print(f"[doctor-deploy] aviso: {tool} sem consentimento (gate.sh consent {tool} yes|no)", file=sys.stderr)
     rows = ci_job_status(repo, cfg)
-    pending = [r["id"] for r in rows if r["state"] in ("undeclared", "changed", "excluded-changed")]
+    pending = [r["id"] for r in rows if r["state"] in CI_PENDING]
     say(not pending, f"{len(rows)} job(s) do CI revisados ou excluídos em [ci.jobs]" if rows else "sem jobs de CI para revisar",
         f"job(s) do CI sem revisão em [ci.jobs]: {', '.join(pending)}. Confira se o quality cobre cada um e rode "
         f"gate.sh ci-ack <job> (ou --exclude <job> \"<motivo>\"); job novo ou alterado sem revisão fica vermelho no portão")
@@ -2231,6 +2268,7 @@ CI_STATE_LABEL = {
     "undeclared": "sem declaração", "reviewed": "revisado", "changed": "mudou desde a revisão",
     "excluded": "excluído", "excluded-changed": "excluído, mas mudou desde a exclusão",
 }
+CI_PENDING = ("undeclared", "changed", "excluded-changed")
 
 
 def ci_job_status(repo, cfg):
@@ -2281,6 +2319,9 @@ def _write_ci_jobs(path, decl):
                 insert_at = len(out)
             continue  # chave que saiu do CI some
         out.append(line)
+    if insert_at is None and "jobs" in (loads_toml(raw.decode("utf-8")).get("ci") or {}):
+        raise SystemExit(f"[doctor-deploy] {path.name}: ci.jobs fora de uma seção [ci.jobs] (tabela inline ou chave pontuada); "
+                         f"mova as declarações para uma seção [ci.jobs] e rode o ci-ack de novo")
     new = [row(k) for k in sorted(set(decl) - done)]
     if insert_at is not None:
         out[insert_at:insert_at] = new
@@ -2869,7 +2910,7 @@ def discover_report(repo, current_quality="", quality_error=""):
     for m in mirror_gaps:
         gaps.append(f"espelho local do CI fora do quality: {m['name']}")
     ci_job_rows = ci_job_status(repo, cfg)
-    pending_jobs = [r["id"] for r in ci_job_rows if r["state"] in ("undeclared", "changed")]
+    pending_jobs = [r["id"] for r in ci_job_rows if r["state"] in CI_PENDING]
     if pending_jobs:
         gaps.append(f"jobs do CI sem revisão em [ci.jobs]: {', '.join(pending_jobs)} (gate.sh ci-ack)")
     try:
