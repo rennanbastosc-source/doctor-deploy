@@ -10,7 +10,7 @@ inputs:
     required: false
     default: "true"
   install-lizard:
-    description: Install lizard via pipx/pip when missing so cyclomatic complexity layer runs.
+    description: Install lizard via pipx/pip when missing so cyclomatic complexity layer runs; fails the step if it cannot be installed.
     required: false
     default: "true"
   working-directory:
@@ -30,11 +30,13 @@ runs:
       run: |
         if ! command -v lizard >/dev/null 2>&1; then
           if command -v pipx >/dev/null 2>&1; then
-            pipx install lizard || true
+            pipx install lizard || python -m pip install --quiet lizard || true
           else
             python -m pip install --quiet lizard || true
           fi
         fi
+        # Pedido e não instalado: falha alto em vez de deixar a camada cc em skip calado.
+        command -v lizard >/dev/null 2>&1 || { echo "::error::lizard não instalou; a camada cc ficaria em skip (install-lizard: false desliga)"; exit 1; }
     - name: Run Doctor Deploy CI gate
       shell: bash
       working-directory: ${{ inputs.working-directory }}
