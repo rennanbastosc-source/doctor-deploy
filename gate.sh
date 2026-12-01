@@ -198,7 +198,7 @@ case "$cmd" in
     "$PYTHON" "$PY" needs-consent
     ;;
   consent)
-    [ -n "${1:-}" ] && [ -n "${2:-}" ] || die "consent <lizard|mutation> <yes|no>"
+    [ -n "${1:-}" ] && [ -n "${2:-}" ] || die "consent <lizard|mutation|ferramenta de audit> <yes|no>"
     "$PYTHON" "$PY" consent "$1" "$2"
     ;;
   discover)
