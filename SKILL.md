@@ -11,7 +11,7 @@ description: >-
 
 # Doctor Deploy
 
-Todo `gate.sh` deste texto e do [SETUP.md](SETUP.md) é o `gate.sh` da raiz do plugin/skill: `"$HOME/.agents/skills/doctor-deploy/gate.sh"` no clone, `"$HOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/gate.sh"` (com fallback direto na raiz `"$HOME/.gemini/config/plugins/doctor-deploy/gate.sh"`) no Antigravity, ou `"${CLAUDE_PLUGIN_ROOT}/gate.sh"` no Claude Code. Rode de dentro do repo do projeto; no Windows, pelo sh do Git: `"/c/Program Files/Git/bin/sh.exe" "<raiz do plugin>/gate.sh" prepare`. Os scripts são POSIX, LF (no Windows rodam no sh do Git for Windows, o mesmo dos hooks) e chamam `python3`, ou `python` quando `python3` não roda (atalho da Microsoft Store), em modo UTF-8. Não copie esta skill para o repo. Não instale ferramenta com `pip install --user` (PEP 668 no Ubuntu).
+Todo `gate.sh` deste texto e do [SETUP.md](SETUP.md) é o da pasta deste `SKILL.md`: `"$HOME/.agents/skills/doctor-deploy/gate.sh"` no clone. Não use o `gate.sh` de outra instalação da máquina (plugin do Claude Code ou do Antigravity): o recibo guarda a assinatura do código do portão que o gravou, e o `check` de outra instalação ou versão o recusa. Rode de dentro do repo do projeto; no Windows, pelo sh do Git: `"/c/Program Files/Git/bin/sh.exe" "<caminho do gate.sh>" prepare`. Os scripts são POSIX, LF (no Windows rodam no sh do Git for Windows, o mesmo dos hooks) e chamam `python3`, ou `python` quando `python3` não roda (atalho da Microsoft Store), em modo UTF-8. Não copie esta skill para o repo. Não instale ferramenta com `pip install --user` (PEP 668 no Ubuntu).
 
 O portão existe para não subir vermelho. Repetir um verde já gravado é o bug, não rigor. Um recibo válido é o verde.
 
@@ -33,17 +33,17 @@ O portão existe para não subir vermelho. Repetir um verde já gravado é o bug
 `gate.sh prepare`
 
 - Tree suja, inclusive untracked, recusa o recibo, antes ou depois do quality (quality que reescreve arquivo ou gera artefato fora do `.gitignore` também). HEAD que muda durante o portão também recusa. Não commite por conta própria.
-- Quality é o entrypoint do projeto, nesta ordem: `npm`/`pnpm`/`bun`/`yarn run quality` (o lock da raiz escolhe o gerenciador), `make quality` (se o `make` existir), `sh scripts/quality.sh`, `python3 scripts/quality.py`. Sem entrypoint: vermelho. A exceção é explícita e por clone: `git config doctor-deploy.allowNoQuality true`. Com ela, `quality` entra em `skipped` e o `check` só aceita esse recibo enquanto a chave existir.
+- Quality é o entrypoint do projeto, nesta ordem: `[gate] quality` do `.doctor-deploy.toml`, `npm`/`pnpm`/`bun`/`yarn run quality` (o lock da raiz escolhe o gerenciador), `make quality` (se o `make` existir), `sh scripts/quality.sh`, `python3 scripts/quality.py`. Sem entrypoint: vermelho. A exceção é explícita e por clone: `git config doctor-deploy.allowNoQuality true`. Com ela, `quality` entra em `skipped` e o `check` só aceita esse recibo enquanto a chave existir.
 - Antes de escrever os testes do diff: `gate.sh cc` (CC das funções novas ou alteradas, inclusive o não commitado; acima de 15, quebre a função) e depois `gate.sh integration` (módulos tocados sem teste de integração; escreva os que ele listar). Ordem completa em [SETUP.md](SETUP.md) §3.
 - Depois do quality, as camadas olham o diff contra `origin/master`, `origin/main`, `master` ou `main`. Sem fetch. Sem base, a camada é skip, não vermelho.
-- Verde grava `$(git rev-parse --git-dir)/doctor-deploy/receipt.json` com SHA testado, SHA da base, versão e camadas puladas, inclusive os passos que o próprio quality anotou como pulados (`quality:<nome>`, via `$DOCTOR_DEPLOY_SKIP_FILE`, [SETUP.md](SETUP.md) §1). Imprima as puladas. Pare.
+- Verde grava `$(git rev-parse --git-dir)/doctor-deploy/receipt.json` com SHA testado, SHA da base, versão, assinatura do código do portão (hash do `gate.sh` e do `layers.py`) e camadas puladas, inclusive os passos que o próprio quality anotou como pulados (`quality:<nome>`, via `$DOCTOR_DEPLOY_SKIP_FILE`, [SETUP.md](SETUP.md) §1). Imprima as puladas. Pare.
 - Vermelho `ci: job <id> ...`: o diff criou ou alterou um job do CI sem revisão em `[ci.jobs]`. O portão lista o que entrou no job e o que disso o quality não parece rodar. Proponha ao usuário a mudança exata no quality (o portão diz onde), aplique depois do aceite e rode `gate.sh ci-ack <id>`. Job que precisa de segredo, serviço externo ou deploy: proponha `gate.sh ci-ack --exclude <id> "<motivo>"`. Job excluído que mudou também fica vermelho: reconfira se o motivo ainda vale. `gate.sh ci-ack --all` recusa quando algum job pendente tem dica. Não grave revisão nem exclusão sem o usuário ver o job: o `ci-ack` é a declaração de que o quality cobre o job ([SETUP.md](SETUP.md) §0).
 
 ## Push / merge
 
 `gate.sh check <sha-que-vai-subir>`
 
-Válido se o recibo está verde, a versão bate e o conteúdo do SHA é o testado, salvo `*.md`. Ancestralidade não conta: merge, squash e rebase do commit testado passam; se a base andou, o código alheio aparece no delta e invalida. A mensagem do commit não conta: `docs:` com `.ts` ou `.json` invalida. O risco aceito é um `.md` que a suíte lê (um teste que confere a documentação) passar sem rerodar.
+Válido se o recibo está verde, a versão e a assinatura do portão batem com a instalação que checa e o conteúdo do SHA é o testado, salvo `*.md`. Ancestralidade não conta: merge, squash e rebase do commit testado passam; se a base andou, o código alheio aparece no delta e invalida. A mensagem do commit não conta: `docs:` com `.ts` ou `.json` invalida. O risco aceito é um `.md` que a suíte lê (um teste que confere a documentação) passar sem rerodar.
 
 Se o check sair 0, faça o push ou o merge. Não chame quality. O hook faz a mesma leitura e sai 0.
 

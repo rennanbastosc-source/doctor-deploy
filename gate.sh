@@ -113,15 +113,17 @@ except (OSError, ValueError, AttributeError) as exc:
 }
 
 # Shim do pre-push. Acha a skill na hora do push: o plugin do Claude Code muda de pasta a cada versão.
-# Ordem: $DOCTOR_DEPLOY_HOME, a pasta de quando o hook foi instalado, o clone em ~/.agents/skills,
-# o plugin do Antigravity e o plugin mais novo em ~/.claude/plugins/cache. Sem skill: bloqueia só a branch protegida.
+# Ordem: $DOCTOR_DEPLOY_HOME, a pasta de quando o hook foi instalado, o plugin mais novo em ~/.claude/plugins/cache,
+# o clone em ~/.agents/skills e o plugin do Antigravity. Sem skill: bloqueia só a branch protegida.
 write_shim() {
   cat > "$1" <<EOF
 #!/bin/sh
 # doctor-deploy: shim
-for d in "\${DOCTOR_DEPLOY_HOME:-}" "$SKILL_DIR" "\$HOME/.agents/skills/doctor-deploy" "\$HOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy" "\$HOME/.gemini/config/plugins/doctor-deploy"; do
+for d in "\${DOCTOR_DEPLOY_HOME:-}" "$SKILL_DIR"; do
   [ -n "\$d" ] && [ -f "\$d/pre-push.sh" ] && exec "\$d/pre-push.sh" "\$@"
 done
+# A pasta gravada sumiu: em geral é o cache de uma versão antiga do plugin do Claude Code. O mais novo dele vem antes
+# do clone e do Antigravity, para o push não trocar de instalação.
 best=
 for d in "\$HOME"/.claude/plugins/cache/*/doctor-deploy/*; do
   if [ -f "\$d/pre-push.sh" ]; then
@@ -134,6 +136,9 @@ for d in "\$HOME"/.claude/plugins/cache/*/doctor-deploy/*; do
   if [ -z "\$best" ] || [ "\$cand" -nt "\$best" ]; then best=\$cand; fi
 done
 [ -n "\$best" ] && exec "\$best" "\$@"
+for d in "\$HOME/.agents/skills/doctor-deploy" "\$HOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy" "\$HOME/.gemini/config/plugins/doctor-deploy"; do
+  [ -f "\$d/pre-push.sh" ] && exec "\$d/pre-push.sh" "\$@"
+done
 branches=\$(printf '%s' "\${PUSH_GATE_BRANCHES:-}" | tr -d ' \t')
 branches=",\${branches:-main,master},"
 while read -r _l _ls remote _rs; do

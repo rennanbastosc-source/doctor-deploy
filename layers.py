@@ -2225,6 +2225,16 @@ def cmd_layers(started, base_ref=None, skips_file=""):
     return 1 if red else 0
 
 
+def gate_code_hash():
+    """Hash do gate.sh e do layers.py desta instalação. O VERSION só muda com o formato do recibo; isto muda com o código."""
+    here = Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    for name in ("gate.sh", "layers.py"):
+        path = here / name
+        h.update(path.read_bytes() if path.is_file() else b"")
+    return h.hexdigest()[:16]
+
+
 def cmd_write(quality_skipped, layers_raw):
     layers = json.loads(layers_raw)
     skipped = list(layers.get("skipped") or [])
@@ -2233,6 +2243,7 @@ def cmd_write(quality_skipped, layers_raw):
     payload = {
         "skill": "doctor-deploy",
         "version": VERSION,
+        "gate": gate_code_hash(),
         "result": "green",
         "tested_sha": git("rev-parse", "HEAD").stdout.strip(),
         "base_sha": layers.get("base_sha") or "",
@@ -2245,17 +2256,27 @@ def cmd_write(quality_skipped, layers_raw):
     print(f"[doctor-deploy] recibo {path}", file=sys.stderr)
 
 
+def receipt_problem(receipt):
+    """Por que o recibo não vale, antes de olhar o SHA; None quando vale."""
+    if not receipt or receipt.get("version") != VERSION or receipt.get("result") != "green":
+        return "recibo ausente ou inválido"
+    # Outra instalação ou outra versão do doctor-deploy roda outras camadas: o recibo dela não vale aqui.
+    if receipt.get("gate") != gate_code_hash():
+        return "recibo gravado por outra instalação ou versão do doctor-deploy; rode o prepare com esta"
+    if "quality" in (receipt.get("skipped") or []) and not quality_skip_allowed():
+        return "recibo sem quality e repo sem doctor-deploy.allowNoQuality"
+    return None
+
+
 def cmd_check(sha):
     repo = root()
     cfg = repo_config(repo)
     if cfg.get("pluginRoot"):
         resolve_plugin_root(cfg["pluginRoot"], repo)
     receipt = load_json(receipt_path())
-    if not receipt or receipt.get("version") != VERSION or receipt.get("result") != "green":
-        print("[doctor-deploy] recibo ausente ou inválido", file=sys.stderr)
-        return 1
-    if "quality" in (receipt.get("skipped") or []) and not quality_skip_allowed():
-        print("[doctor-deploy] recibo sem quality e repo sem doctor-deploy.allowNoQuality", file=sys.stderr)
+    problem = receipt_problem(receipt)
+    if problem:
+        print(f"[doctor-deploy] {problem}", file=sys.stderr)
         return 1
     # Conteúdo, não ancestralidade: squash e rebase do testado passam; código alheio vira delta.
     tested = receipt.get("tested_sha") or ""

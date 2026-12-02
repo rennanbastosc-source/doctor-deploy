@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prova os 5 casos do recibo, o shim do install-hook num caminho com espaço, hits 0 no lcov o quality vermelho, o quality ausente e o preflight. Não toca no repo do chamador.
+# Prova os 5 casos do recibo, o shim do install-hook num caminho com espaço, hits 0 no lcov o quality vermelho, o quality ausente, o preflight e as duas cópias do SKILL.md em sincronia. Não toca no repo do chamador.
 set -eu
 SKILL_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 ZERO=0000000000000000000000000000000000000000
@@ -10,6 +10,15 @@ PYTHON=python3
 # cd + pwd normaliza: no macOS o TMPDIR termina em "/" e o caminho ficaria com "//".
 WORK=$(CDPATH= cd -- "$(mktemp -d "${TMPDIR:-/tmp}/dd XXXX")" && pwd)
 trap 'rm -rf "$WORK"' EXIT
+# As duas cópias do SKILL.md só podem diferir nos caminhos de instalação (começo da linha que termina em
+# "Rode de dentro do repo do projeto") e no destino dos links para o SETUP.md, que em skills/ sobe dois níveis.
+SUB_SKILL=$SKILL_DIR/skills/doctor-deploy/SKILL.md
+if grep -n '](SETUP\.md' "$SUB_SKILL" >&2; then
+  echo "skills/doctor-deploy/SKILL.md: link para SETUP.md tem de ser ../../SETUP.md" >&2; exit 1
+fi
+sed 's/^Todo `gate.sh` deste texto.*Rode de dentro do repo do projeto/Rode de dentro do repo do projeto/' "$SKILL_DIR/SKILL.md" > "$WORK/skill-raiz.md"
+sed -e 's/^Esta entrada em `skills\/doctor-deploy\/`.*Rode de dentro do repo do projeto/Rode de dentro do repo do projeto/' -e 's#](\.\./\.\./SETUP\.md#](SETUP.md#g' "$SUB_SKILL" > "$WORK/skill-sub.md"
+diff "$WORK/skill-raiz.md" "$WORK/skill-sub.md" >&2 || { echo "SKILL.md da raiz e skills/doctor-deploy/SKILL.md divergem" >&2; exit 1; }
 SKILL="$WORK/skill dir"
 mkdir -p "$SKILL/skills/doctor-deploy"
 cp "$SKILL_DIR/gate.sh" "$SKILL_DIR/pre-push.sh" "$SKILL_DIR/layers.py" "$SKILL"
@@ -43,9 +52,15 @@ for n in 1 2; do
   chmod +x "$FHOME/.claude/plugins/cache/m/doctor-deploy/$v/pre-push.sh"
   touch -t "20260101000$n" "$FHOME/.claude/plugins/cache/m/doctor-deploy/$v/pre-push.sh"
 done
+# Clone presente junto: a pasta gravada sumiu (cache de versão antiga do plugin), o plugin mais novo vem antes do clone.
+mkdir -p "$FHOME/.agents/skills/doctor-deploy"
+printf '#!/bin/sh\necho via-clone >&2\n' > "$FHOME/.agents/skills/doctor-deploy/pre-push.sh"
+chmod +x "$FHOME/.agents/skills/doctor-deploy/pre-push.sh"
 sed "s#$SKILL#$WORK/sumiu#" "$HOOK" > "$WORK/shim" && chmod +x "$WORK/shim"
-: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-plugin-0.0.2 || { echo "shim não achou o plugin mais novo" >&2; exit 1; }
+: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-plugin-0.0.2 || { echo "shim não achou o plugin mais novo antes do clone" >&2; exit 1; }
 rm -r "$FHOME/.claude"
+: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-clone || { echo "shim não achou o clone" >&2; exit 1; }
+rm -r "$FHOME/.agents"
 mkdir -p "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy"
 printf '#!/bin/sh\necho via-antigravity >&2\n' > "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/pre-push.sh"
 chmod +x "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/pre-push.sh"
@@ -80,6 +95,13 @@ printf '%s %s %s %s\n%s %s %s %s\n' \
   refs/heads/main "$SHA" refs/heads/main "$ZERO" \
   refs/heads/old "$ZERO" refs/heads/old "$ZERO" | "$HOOK"
 test "$(stamp_n)" -eq 1
+"$GATE" check "$SHA" >/dev/null
+# Recibo de outro código do portão (outra instalação ou versão) não vale.
+cp "$PY" "$WORK/layers.bak" && echo '# outra versão' >> "$PY"
+if "$GATE" check "$SHA" >/dev/null 2>&1; then
+  echo "check aceitou recibo gravado por outro código do portão" >&2; exit 1
+fi
+cp "$WORK/layers.bak" "$PY"
 "$GATE" check "$SHA" >/dev/null
 
 printf '%s %s %s %s\n%s %s %s %s\n' \
@@ -1043,7 +1065,10 @@ rm -f "$FAKE/npm" "$FAKE/npm.cmd" "$FAKE/npm.js"
 newrepo cirepo
 mkdir -p src coverage
 printf '%s\n' 'export const a = 1' > src/a.ts
-printf '%s\n' '{"scripts":{"quality":"node -e \"console.log(123)\""}}' > package.json
+# O quality gera o lcov, como num projeto real: gravado antes do portão, ele sai da janela de frescor (2 s) em máquina lenta.
+cat > package.json <<'JSON'
+{"scripts":{"quality":"node -e \"const f=require('fs');f.writeFileSync('coverage/lcov.info',f.readFileSync('lcov.fixture'))\""}}
+JSON
 git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
 printf '%s\n' 'export const a = 1' 'export const b = 2' > src/a.ts
 git add -A && git commit -qm pr
@@ -1057,7 +1082,7 @@ if "$GATE" ci --base nao-existe --no-quality >/dev/null 2>&1; then
   echo "ci aceitou --base inexistente" >&2
   exit 1
 fi
-printf '%s\n' 'SF:src/a.ts' 'DA:1,1' 'DA:2,1' 'end_of_record' > coverage/lcov.info
+printf '%s\n' 'SF:src/a.ts' 'DA:1,1' 'DA:2,1' 'end_of_record' > lcov.fixture
 if ! "$GATE" ci --base origin/main --json > "$WORK/ci.json" 2>"$WORK/ci.err"; then
   cat "$WORK/ci.err" >&2
   exit 1
