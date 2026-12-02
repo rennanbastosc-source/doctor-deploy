@@ -1065,7 +1065,10 @@ rm -f "$FAKE/npm" "$FAKE/npm.cmd" "$FAKE/npm.js"
 newrepo cirepo
 mkdir -p src coverage
 printf '%s\n' 'export const a = 1' > src/a.ts
-printf '%s\n' '{"scripts":{"quality":"node -e \"console.log(123)\""}}' > package.json
+# O quality gera o lcov, como num projeto real: gravado antes do portão, ele sai da janela de frescor (2 s) em máquina lenta.
+cat > package.json <<'JSON'
+{"scripts":{"quality":"node -e \"const f=require('fs');f.writeFileSync('coverage/lcov.info',f.readFileSync('lcov.fixture'))\""}}
+JSON
 git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
 printf '%s\n' 'export const a = 1' 'export const b = 2' > src/a.ts
 git add -A && git commit -qm pr
@@ -1079,7 +1082,7 @@ if "$GATE" ci --base nao-existe --no-quality >/dev/null 2>&1; then
   echo "ci aceitou --base inexistente" >&2
   exit 1
 fi
-printf '%s\n' 'SF:src/a.ts' 'DA:1,1' 'DA:2,1' 'end_of_record' > coverage/lcov.info
+printf '%s\n' 'SF:src/a.ts' 'DA:1,1' 'DA:2,1' 'end_of_record' > lcov.fixture
 if ! "$GATE" ci --base origin/main --json > "$WORK/ci.json" 2>"$WORK/ci.err"; then
   cat "$WORK/ci.err" >&2
   exit 1
