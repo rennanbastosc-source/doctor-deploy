@@ -52,9 +52,15 @@ for n in 1 2; do
   chmod +x "$FHOME/.claude/plugins/cache/m/doctor-deploy/$v/pre-push.sh"
   touch -t "20260101000$n" "$FHOME/.claude/plugins/cache/m/doctor-deploy/$v/pre-push.sh"
 done
+# Clone presente junto: a pasta gravada sumiu (cache de versão antiga do plugin), o plugin mais novo vem antes do clone.
+mkdir -p "$FHOME/.agents/skills/doctor-deploy"
+printf '#!/bin/sh\necho via-clone >&2\n' > "$FHOME/.agents/skills/doctor-deploy/pre-push.sh"
+chmod +x "$FHOME/.agents/skills/doctor-deploy/pre-push.sh"
 sed "s#$SKILL#$WORK/sumiu#" "$HOOK" > "$WORK/shim" && chmod +x "$WORK/shim"
-: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-plugin-0.0.2 || { echo "shim não achou o plugin mais novo" >&2; exit 1; }
+: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-plugin-0.0.2 || { echo "shim não achou o plugin mais novo antes do clone" >&2; exit 1; }
 rm -r "$FHOME/.claude"
+: | HOME="$FHOME" "$WORK/shim" 2>&1 | grep -q via-clone || { echo "shim não achou o clone" >&2; exit 1; }
+rm -r "$FHOME/.agents"
 mkdir -p "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy"
 printf '#!/bin/sh\necho via-antigravity >&2\n' > "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/pre-push.sh"
 chmod +x "$FHOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/pre-push.sh"
@@ -89,6 +95,13 @@ printf '%s %s %s %s\n%s %s %s %s\n' \
   refs/heads/main "$SHA" refs/heads/main "$ZERO" \
   refs/heads/old "$ZERO" refs/heads/old "$ZERO" | "$HOOK"
 test "$(stamp_n)" -eq 1
+"$GATE" check "$SHA" >/dev/null
+# Recibo de outro código do portão (outra instalação ou versão) não vale.
+cp "$PY" "$WORK/layers.bak" && echo '# outra versão' >> "$PY"
+if "$GATE" check "$SHA" >/dev/null 2>&1; then
+  echo "check aceitou recibo gravado por outro código do portão" >&2; exit 1
+fi
+cp "$WORK/layers.bak" "$PY"
 "$GATE" check "$SHA" >/dev/null
 
 printf '%s %s %s %s\n%s %s %s %s\n' \

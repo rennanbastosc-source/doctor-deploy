@@ -2225,6 +2225,16 @@ def cmd_layers(started, base_ref=None, skips_file=""):
     return 1 if red else 0
 
 
+def gate_code_hash():
+    """Hash do gate.sh e do layers.py desta instalação. O VERSION só muda com o formato do recibo; isto muda com o código."""
+    here = Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    for name in ("gate.sh", "layers.py"):
+        path = here / name
+        h.update(path.read_bytes() if path.is_file() else b"")
+    return h.hexdigest()[:16]
+
+
 def cmd_write(quality_skipped, layers_raw):
     layers = json.loads(layers_raw)
     skipped = list(layers.get("skipped") or [])
@@ -2233,6 +2243,7 @@ def cmd_write(quality_skipped, layers_raw):
     payload = {
         "skill": "doctor-deploy",
         "version": VERSION,
+        "gate": gate_code_hash(),
         "result": "green",
         "tested_sha": git("rev-parse", "HEAD").stdout.strip(),
         "base_sha": layers.get("base_sha") or "",
@@ -2253,6 +2264,10 @@ def cmd_check(sha):
     receipt = load_json(receipt_path())
     if not receipt or receipt.get("version") != VERSION or receipt.get("result") != "green":
         print("[doctor-deploy] recibo ausente ou inválido", file=sys.stderr)
+        return 1
+    # Outra instalação ou outra versão do doctor-deploy roda outras camadas: o recibo dela não vale aqui.
+    if receipt.get("gate") != gate_code_hash():
+        print("[doctor-deploy] recibo gravado por outra instalação ou versão do doctor-deploy; rode o prepare com esta", file=sys.stderr)
         return 1
     if "quality" in (receipt.get("skipped") or []) and not quality_skip_allowed():
         print("[doctor-deploy] recibo sem quality e repo sem doctor-deploy.allowNoQuality", file=sys.stderr)
