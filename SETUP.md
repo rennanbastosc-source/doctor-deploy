@@ -18,7 +18,7 @@ A skill é agnóstica: ela não sabe rodar lint, build ou instalação da sua st
 
 ## 1. O `quality`
 
-Um entrypoint na raiz, na ordem que o `gate.sh` procura: `scripts.quality` no `package.json`, `make quality` (só se o `make` existir na máquina), `scripts/quality.sh` (POSIX, roda no sh do Git no Windows) ou `scripts/quality.py`. Fora de JS, prefira `scripts/quality.sh`: o Windows não tem `make`. Etapas encadeadas com `&&`, da mais rápida para a mais lenta, para o vermelho aparecer cedo:
+Um entrypoint na raiz, na ordem que o `gate.sh` procura: `[gate] quality` do `.doctor-deploy.toml`, `scripts.quality` no `package.json`, `make quality` (só se o `make` existir na máquina), `scripts/quality.sh` (POSIX, roda no sh do Git no Windows) ou `scripts/quality.py`. Fora de JS, prefira `scripts/quality.sh`: o Windows não tem `make`. Etapas encadeadas com `&&`, da mais rápida para a mais lenta, para o vermelho aparecer cedo:
 
 0. **Instalação travada**, se o CI a tem (seção 0).
 1. **Estático** — lint/format **em modo checagem** (`prettier --check`, `ruff format --check`, `gofmt -l`), nunca `--write`/`--fix`: o portão recusa o recibo se o `quality` reescrever arquivo versionado. Regra de complexidade do linter em 15 quando ela existe (`complexity: ["error", 15]` no eslint). O biome só tem complexidade cognitiva, que é outra métrica: lá vale a camada `cc` da skill (lizard).

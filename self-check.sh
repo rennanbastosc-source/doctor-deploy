@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prova os 5 casos do recibo, o shim do install-hook num caminho com espaço, hits 0 no lcov o quality vermelho, o quality ausente e o preflight. Não toca no repo do chamador.
+# Prova os 5 casos do recibo, o shim do install-hook num caminho com espaço, hits 0 no lcov o quality vermelho, o quality ausente, o preflight e as duas cópias do SKILL.md em sincronia. Não toca no repo do chamador.
 set -eu
 SKILL_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 ZERO=0000000000000000000000000000000000000000
@@ -10,9 +10,14 @@ PYTHON=python3
 # cd + pwd normaliza: no macOS o TMPDIR termina em "/" e o caminho ficaria com "//".
 WORK=$(CDPATH= cd -- "$(mktemp -d "${TMPDIR:-/tmp}/dd XXXX")" && pwd)
 trap 'rm -rf "$WORK"' EXIT
-# As duas cópias do SKILL.md só podem diferir na linha dos caminhos de instalação e nos links para o SETUP.md.
-sed '/^Todo `gate.sh` deste texto/d' "$SKILL_DIR/SKILL.md" > "$WORK/skill-raiz.md"
-sed -e '/^Esta entrada em `skills\/doctor-deploy\/`/d' -e 's#\.\./\.\./SETUP\.md#SETUP.md#g' "$SKILL_DIR/skills/doctor-deploy/SKILL.md" > "$WORK/skill-sub.md"
+# As duas cópias do SKILL.md só podem diferir nos caminhos de instalação (começo da linha que termina em
+# "Rode de dentro do repo do projeto") e no destino dos links para o SETUP.md, que em skills/ sobe dois níveis.
+SUB_SKILL=$SKILL_DIR/skills/doctor-deploy/SKILL.md
+if grep -n '](SETUP\.md' "$SUB_SKILL" >&2; then
+  echo "skills/doctor-deploy/SKILL.md: link para SETUP.md tem de ser ../../SETUP.md" >&2; exit 1
+fi
+sed 's/^Todo `gate.sh` deste texto.*Rode de dentro do repo do projeto/Rode de dentro do repo do projeto/' "$SKILL_DIR/SKILL.md" > "$WORK/skill-raiz.md"
+sed -e 's/^Esta entrada em `skills\/doctor-deploy\/`.*Rode de dentro do repo do projeto/Rode de dentro do repo do projeto/' -e 's#](\.\./\.\./SETUP\.md#](SETUP.md#g' "$SUB_SKILL" > "$WORK/skill-sub.md"
 diff "$WORK/skill-raiz.md" "$WORK/skill-sub.md" >&2 || { echo "SKILL.md da raiz e skills/doctor-deploy/SKILL.md divergem" >&2; exit 1; }
 SKILL="$WORK/skill dir"
 mkdir -p "$SKILL/skills/doctor-deploy"
