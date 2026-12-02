@@ -2,6 +2,7 @@
 
 ## Não lançado
 
+- Cada `SKILL.md` aponta só para o `gate.sh` da própria instalação (o clone lê o da raiz; os plugins do Claude Code e do Antigravity, o de `skills/doctor-deploy/`) e proíbe usar o de outra instalação da máquina. Antes as duas cópias listavam os caminhos de todas, e um agente do plugin podia rodar o `gate.sh` de um clone mais velho.
 - `SKILL.md` da raiz ganha `[gate] quality` do `.doctor-deploy.toml` na ordem dos entrypoints de quality, que só a cópia de `skills/doctor-deploy/` tinha; o `SETUP.md` também. O `self-check.sh` agora falha se as duas cópias divergirem fora da linha dos caminhos de instalação e dos links para o `SETUP.md`.
 - Reparo: o agente itera no comando estreito do que falhou (teste do arquivo, tipos ou lint do pacote, `gate.sh cc`, `gate.sh integration`) e fecha cada uma das 3 rodadas com um `prepare`, quando o estreito passa; vermelho sem comando estreito vai direto ao `prepare`. Antes, cada rodada de conserto repetia o portão inteiro (até 3× o quality completo).
 

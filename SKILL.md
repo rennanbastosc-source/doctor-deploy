@@ -11,7 +11,7 @@ description: >-
 
 # Doctor Deploy
 
-Todo `gate.sh` deste texto e do [SETUP.md](SETUP.md) é o `gate.sh` da raiz do plugin/skill: `"$HOME/.agents/skills/doctor-deploy/gate.sh"` no clone, `"$HOME/.gemini/config/plugins/doctor-deploy/skills/doctor-deploy/gate.sh"` (com fallback direto na raiz `"$HOME/.gemini/config/plugins/doctor-deploy/gate.sh"`) no Antigravity, ou `"${CLAUDE_PLUGIN_ROOT}/gate.sh"` no Claude Code. Rode de dentro do repo do projeto; no Windows, pelo sh do Git: `"/c/Program Files/Git/bin/sh.exe" "<raiz do plugin>/gate.sh" prepare`. Os scripts são POSIX, LF (no Windows rodam no sh do Git for Windows, o mesmo dos hooks) e chamam `python3`, ou `python` quando `python3` não roda (atalho da Microsoft Store), em modo UTF-8. Não copie esta skill para o repo. Não instale ferramenta com `pip install --user` (PEP 668 no Ubuntu).
+Todo `gate.sh` deste texto e do [SETUP.md](SETUP.md) é o da pasta deste `SKILL.md`: `"$HOME/.agents/skills/doctor-deploy/gate.sh"` no clone. Não use o `gate.sh` de outra instalação da máquina (plugin do Claude Code ou do Antigravity): a versão pode ser outra, e o `check` recusa recibo de versão diferente. Rode de dentro do repo do projeto; no Windows, pelo sh do Git: `"/c/Program Files/Git/bin/sh.exe" "<raiz do plugin>/gate.sh" prepare`. Os scripts são POSIX, LF (no Windows rodam no sh do Git for Windows, o mesmo dos hooks) e chamam `python3`, ou `python` quando `python3` não roda (atalho da Microsoft Store), em modo UTF-8. Não copie esta skill para o repo. Não instale ferramenta com `pip install --user` (PEP 668 no Ubuntu).
 
 O portão existe para não subir vermelho. Repetir um verde já gravado é o bug, não rigor. Um recibo válido é o verde.
 
