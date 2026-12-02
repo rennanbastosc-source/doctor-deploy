@@ -73,7 +73,7 @@ Tetos 400 e 15 são os padrões da skill. Todo repositório precisa do manifesto
 
 ## Reparo
 
-Vermelho: no máximo 3 rodadas de `prepare`. Enquanto conserta, itere no comando estreito do que falhou (o teste do arquivo, os tipos ou o lint do pacote, `gate.sh cc`, `gate.sh integration`), não no portão inteiro; o `prepare` volta uma vez, quando o estreito passar. Reparo muda a árvore, o recibo velho morre. Falha pré-existente fora do diff vai em commit separado. Não use `--no-verify` salvo emergência declarada, e só depois das 3 rodadas. Diga o motivo numa linha.
+Vermelho: no máximo 3 rodadas de conserto, cada uma fechada por um `prepare`. Dentro da rodada, itere no comando estreito do que falhou (o teste do arquivo, os tipos ou o lint do pacote, `gate.sh cc`, `gate.sh integration`), não no portão inteiro; rode o `prepare` quando o estreito passar. Reparo muda a árvore, o recibo velho morre. Falha pré-existente fora do diff vai em commit separado. Não use `--no-verify` salvo emergência declarada, e só depois das 3 rodadas. Diga o motivo numa linha.
 
 ## O que esta skill não cobre
 
