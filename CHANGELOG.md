@@ -2,6 +2,10 @@
 
 ## Não lançado
 
+## 0.0.6 — 2026-12-02
+
+Recibo assinado pelo código do portão, cada instalação com o próprio `gate.sh`, as duas cópias do `SKILL.md` travadas no self-check e reparo sem repetir o portão inteiro (#54, #55).
+
 - Cada `SKILL.md` aponta só para o `gate.sh` da própria instalação (o clone lê o da raiz; os plugins do Claude Code e do Antigravity, o de `skills/doctor-deploy/`) e proíbe usar o de outra instalação da máquina. Antes as duas cópias listavam os caminhos de todas, e um agente do plugin podia rodar o `gate.sh` de um clone mais velho.
 - O recibo guarda um hash do `gate.sh` e do `layers.py` que o gravaram, e o `check` recusa recibo de outro código. Antes ele só comparava o formato do recibo (`VERSION`), e um clone antigo e um plugin novo aceitavam o recibo um do outro, mesmo rodando camadas diferentes. Recibos gravados antes desta versão pedem um `prepare` novo.
 - Shim do pre-push: quando a pasta gravada na instalação some (cache de uma versão antiga do plugin do Claude Code), o plugin mais novo do Claude Code vem antes do clone e do Antigravity. Antes o push caía no clone.
