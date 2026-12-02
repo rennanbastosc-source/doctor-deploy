@@ -10,6 +10,10 @@ PYTHON=python3
 # cd + pwd normaliza: no macOS o TMPDIR termina em "/" e o caminho ficaria com "//".
 WORK=$(CDPATH= cd -- "$(mktemp -d "${TMPDIR:-/tmp}/dd XXXX")" && pwd)
 trap 'rm -rf "$WORK"' EXIT
+# As duas cópias do SKILL.md só podem diferir na linha dos caminhos de instalação e nos links para o SETUP.md.
+sed '/^Todo `gate.sh` deste texto/d' "$SKILL_DIR/SKILL.md" > "$WORK/skill-raiz.md"
+sed -e '/^Esta entrada em `skills\/doctor-deploy\/`/d' -e 's#\.\./\.\./SETUP\.md#SETUP.md#g' "$SKILL_DIR/skills/doctor-deploy/SKILL.md" > "$WORK/skill-sub.md"
+diff "$WORK/skill-raiz.md" "$WORK/skill-sub.md" >&2 || { echo "SKILL.md da raiz e skills/doctor-deploy/SKILL.md divergem" >&2; exit 1; }
 SKILL="$WORK/skill dir"
 mkdir -p "$SKILL/skills/doctor-deploy"
 cp "$SKILL_DIR/gate.sh" "$SKILL_DIR/pre-push.sh" "$SKILL_DIR/layers.py" "$SKILL"
